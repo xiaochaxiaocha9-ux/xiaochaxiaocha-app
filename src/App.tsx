@@ -291,6 +291,11 @@ export default function App() {
     subjectInfo = subjects.find((s) => s.id === subject)!,
     subjectItems = visible.filter((k) => k.subject === subject),
     lastItem = visible.find((k) => k.key === last);
+  const reading = ready && page === "read" && current;
+  const currentReview = current && reviewMap.get(current.key);
+  const practice = currentReview?.revision === current?.learning_revision
+    ? currentReview?.practice
+    : undefined;
   contentRef.current = current?.content_hash;
   useLayoutEffect(() => {
     setRecallPhase("hidden");
@@ -572,7 +577,7 @@ export default function App() {
           <small>自评记录不等于独立掌握证据</small>
         </div>
       </aside>
-      <main>
+      <main className={reading ? "recall-page" : undefined}>
         <header className="topbar">
           <a className="mobile-brand" href="#home">
             <Headphones size={22} />
@@ -1091,13 +1096,9 @@ export default function App() {
                   {current.source_note && (
                     <p className="source-note">来源：{current.source_note}</p>
                   )}
-                  <RecallActions phase={recallPhase} busy={rating}
-                    cooldown={reviewMap.get(current.key)?.revision === current.learning_revision && reviewMap.get(current.key)?.practice?.remaining ? Math.max(0, Math.ceil((Date.parse(reviewMap.get(current.key)!.practice!.ready_at) - tick) / 1000)) : 0}
-                    remaining={reviewMap.get(current.key)?.revision === current.learning_revision ? reviewMap.get(current.key)?.practice?.remaining || 0 : 0}
-                    onRemember={() => setRecallPhase("remembered")} onForget={() => void forget()} onNext={() => void nextCard()} />
-                  {reviewMap.get(current.key) && !reviewMap.get(current.key)?.practice?.remaining && <p className="next-date">
-                    下次复习：{dateText(reviewDue(reviewMap.get(current.key)!))}
-                  </p>}
+                  {currentReview && currentReview.revision === current.learning_revision && !practice?.remaining && (
+                    <p className="next-date">下次复习：{dateText(reviewDue(currentReview))}</p>
+                  )}
 
                 </>
               ) : (
@@ -1371,7 +1372,7 @@ export default function App() {
                     </select>
                   </label>
                   <small className="help">
-                    随身听 v0.3.0 · 数据结构 v1 · 本地优先
+                    随身听 v0.3.1 · 数据结构 v1 · 本地优先
                   </small>
                 </section>
               </>
@@ -1385,6 +1386,19 @@ export default function App() {
           </span>
           <span>随身听 · 个人考研知识库</span>
         </footer>
+        {reading && (
+          <RecallActions
+            phase={recallPhase}
+            busy={rating}
+            cooldown={practice?.remaining
+              ? Math.max(0, Math.ceil((Date.parse(practice.ready_at) - tick) / 1000))
+              : 0}
+            remaining={practice?.remaining ?? 0}
+            onRemember={() => setRecallPhase("remembered")}
+            onForget={() => void forget()}
+            onNext={() => void nextCard()}
+          />
+        )}
       </main>
       <nav className="bottom-nav">
         {nav.map((n) => (

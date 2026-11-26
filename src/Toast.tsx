@@ -1,7 +1,26 @@
-import { X } from "lucide-react";
-export function Toast({ message, updateReady, close, apply }: { message: string; updateReady: boolean; close: () => void; apply: () => void }) {
-  return <div className="toast-stack" aria-label="应用消息">
-    {message && <div className="toast-bubble" role="status"><span>{message}</span><button aria-label="关闭提示" onClick={close}><X size={18} /></button></div>}
-    {updateReady && <div className="toast-bubble" role="status"><span>随身听有新版本</span><button className="text-button" onClick={apply}>立即更新</button></div>}
-  </div>;
+import { ArrowUpCircle, Info, X } from "lucide-react";
+
+export function Toast({ message, updateReady, close, apply }: {
+  message: string;
+  updateReady: boolean;
+  close: () => void;
+  apply: () => void;
+}) {
+  const showUpdate = updateReady && !message;
+  const label = message || (showUpdate ? "随身听有新版本" : "");
+  const Icon = showUpdate ? ArrowUpCircle : Info;
+
+  return (
+    <div className={label ? "toast-bubble" : "toast-bubble toast-empty"}>
+      {label && <Icon className="toast-icon" size={18} aria-hidden="true" />}
+      <span className="toast-message" role="status">{label}</span>
+      {showUpdate ? (
+        <button className="toast-update" onClick={apply}>立即更新</button>
+      ) : message && (
+        <button className="toast-close" aria-label="关闭提示" onClick={close}>
+          <X size={17} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
 }

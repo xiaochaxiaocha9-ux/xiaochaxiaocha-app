@@ -5,8 +5,10 @@ export function RecallActions({ phase, busy, remaining, cooldown, onRemember, on
   onRemember: () => void; onForget: () => void; onNext: () => void;
 }) {
   return <section className="rating-panel" aria-label="回忆与确认">
-    <p>{phase === "hidden" ? "先回想，再揭示核对" : phase === "remembered" ? "核对后，刚才记对了吗？" : "先理解，再继续；稍后会再次出现"}
-      <small>{cooldown && phase === "hidden" ? `${cooldown}秒后再回想，可先返回听读复习 · ` : ""}{remaining ? `还需确认记对 ${remaining} 次 · ` : ""}自评不等于考试式独立掌握</small>
+    <p>{phase === "hidden"
+      ? (cooldown ? `${cooldown} 秒后再回想` : "先回想，再揭示")
+      : phase === "remembered" ? "刚才记对了吗？" : "稍后会再次出现"}
+      {remaining > 0 && <small>还需记对 {remaining} 次</small>}
     </p>
     <div>
       {phase === "hidden" ? <>
