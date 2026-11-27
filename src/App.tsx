@@ -17,7 +17,6 @@ import {
   WifiOff,
   Moon,
   Sun,
-  Leaf,
   CheckCircle2,
   ShieldCheck,
   FileDown,
@@ -568,7 +567,6 @@ export default function App() {
           </button>
         ))}
         <div className="side-bottom">
-          <Leaf size={20} />
           <p>
             每一次回想
             <br />
@@ -639,14 +637,18 @@ export default function App() {
             正在准备本地资料…
           </div>
         ) : (
-          <div className="content">
+          <div
+            className={
+              "content" +
+              (page === "subject" || page === "read" ? " " + subjectInfo.color : "")
+            }
+          >
             {page === "home" && (
               <>
                 <div className="page-heading">
                   <div>
-                    <p className="eyebrow">A LITTLE, EVERY DAY</p>
                     <h1>
-                      让知识，慢慢变熟悉<span className="heading-dot">。</span>
+                      让知识，慢慢变熟悉。
                     </h1>
                     <p className="subtitle">
                       阅读、听一听，或花几分钟回想。按你的节奏来。
@@ -752,22 +754,20 @@ export default function App() {
                           go("subject");
                         }}
                       >
-                        <div className="subject-card-top">
-                          <span className="subject-letter">{s.short}</span>
-                          <ArrowUpRight size={19} />
-                        </div>
-                        <small>{s.en}</small>
-                        <h3>{s.name}</h3>
-                        <div className="subject-card-footer">
-                          <span>{list.length} 个知识点</span>
-                          <span className="due-dot">{count} 待复习</span>
-                        </div>
-                        <p className="listening-small">
-                          累计收听{" "}
-                          {listeningTime(
-                            listeningStats.bySubject.get(s.id) || 0,
-                          )}
-                        </p>
+                        <span className="subject-letter">{s.short}</span>
+                        <span className="subject-main">
+                          <strong className="subject-name">{s.name}</strong>
+                          <span className="subject-meta">
+                            {list.length} 个知识点 · 累计收听{" "}
+                            {listeningTime(
+                              listeningStats.bySubject.get(s.id) || 0,
+                            )}
+                          </span>
+                        </span>
+                        <span className={"subject-due" + (count ? "" : " zero")}>
+                          <b>{count}</b>
+                          <small>待复习</small>
+                        </span>
                       </button>
                     );
                   })}
@@ -809,7 +809,6 @@ export default function App() {
                 </button>
                 <div className="page-heading">
                   <div>
-                    <p className="eyebrow">{subjectInfo.en}</p>
                     <h1>{subjectInfo.name}</h1>
                     <p className="subtitle">
                       累计收听{" "}
@@ -939,7 +938,6 @@ export default function App() {
                 {lastItem && <button className="secondary" onClick={() => open(lastItem, true)}>继续上次 · {lastItem.title}</button>}
                 <div className="page-heading">
                   <div>
-                    <p className="eyebrow">SPACED REPETITION</p>
                     <h1>听一听，也回想一下。</h1>
                     <p className="subtitle">
                       同科随机 · 答错后两次记对 · 复习间隔最长 5 天
@@ -1030,7 +1028,7 @@ export default function App() {
                     {reviewMode ? "听读复习" : current.module_title}
                   </button>
                   <div className="reading-header">
-                    <p className="eyebrow">
+                    <p className="crumb">
                       {subjects.find((s) => s.id === current.subject)!.name} /{" "}
                       {current.chapter}
                     </p>
@@ -1113,7 +1111,6 @@ export default function App() {
               <>
                 <div className="page-heading">
                   <div>
-                    <p className="eyebrow">YOUR PERSONAL SPACE</p>
                     <h1>设置</h1>
                     <p className="subtitle">
                       资料从私人仓库来，复习记录留在本机。
@@ -1372,7 +1369,7 @@ export default function App() {
                     </select>
                   </label>
                   <small className="help">
-                    随身听 v0.3.1 · 数据结构 v1 · 本地优先
+                    随身听 v0.3.2 · 数据结构 v1 · 本地优先
                   </small>
                 </section>
               </>
@@ -1380,10 +1377,7 @@ export default function App() {
           </div>
         )}
         <footer className="footer">
-          <span>
-            <Leaf size={14} />
-            学习是一个慢慢熟悉的过程
-          </span>
+          <span>学习是一个慢慢熟悉的过程</span>
           <span>随身听 · 个人考研知识库</span>
         </footer>
         {reading && (
