@@ -17,6 +17,7 @@ import {
   WifiOff,
   Moon,
   Sun,
+  Pause,
   CheckCircle2,
   ShieldCheck,
   FileDown,
@@ -543,8 +544,11 @@ export default function App() {
     { id: "review", name: "听读复习", icon: Headphones },
     { id: "settings", name: "设置", icon: Settings },
   ] as const;
+  const miniTrack = ready && page !== "read" && page !== "player"
+    ? player.current
+    : undefined;
   return (
-    <div className="shell">
+    <div className={miniTrack ? "shell has-mini" : "shell"}>
       <aside className="desktop-side">
         <a className="brand" href="#home" onClick={() => go("home")}>
           <span className="brand-mark">
@@ -1369,7 +1373,7 @@ export default function App() {
                     </select>
                   </label>
                   <small className="help">
-                    随身听 v0.3.2 · 数据结构 v1 · 本地优先
+                    随身听 v0.3.3 · 数据结构 v1 · 本地优先
                   </small>
                 </section>
               </>
@@ -1394,6 +1398,39 @@ export default function App() {
           />
         )}
       </main>
+      {miniTrack && (
+        <div className="mini-player" role="region" aria-label="迷你播放器">
+          <button className="mini-info" onClick={() => go("player")}>
+            <span className="mini-title">{miniTrack.title}</span>
+            <span className="mini-sub">
+              {subjects.find((x) => x.id === miniTrack.subject)?.name}
+              {" · "}
+              {player.loading ? "正在加载" : player.playing ? "播放中" : "已暂停"}
+            </span>
+          </button>
+          <button
+            className="mini-toggle"
+            aria-label={player.playing ? "暂停" : "播放"}
+            disabled={player.loading}
+            onClick={player.toggle}
+          >
+            {player.loading ? (
+              <RefreshCw size={20} className="spin" />
+            ) : player.playing ? (
+              <Pause size={20} />
+            ) : (
+              <Play size={20} />
+            )}
+          </button>
+          <span
+            className="mini-progress"
+            aria-hidden="true"
+            style={{
+              width: `${player.duration > 0 ? Math.min(100, (player.time / player.duration) * 100) : 0}%`,
+            }}
+          />
+        </div>
+      )}
       <nav className="bottom-nav">
         {nav.map((n) => (
           <button
