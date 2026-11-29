@@ -3,7 +3,6 @@ import {
   BookOpen,
   Headphones,
   House,
-  CalendarDays,
   Settings,
   ArrowUpRight,
   ArrowLeft,
@@ -549,6 +548,21 @@ export default function App() {
     : undefined;
   return (
     <div className={miniTrack ? "shell has-mini" : "shell"}>
+      {page === "home" && (
+        <div className="petals" aria-hidden="true">
+          {Array.from({ length: 7 }, (_, i) => (
+            <span
+              key={i}
+              className="petal"
+              style={{
+                left: `${6 + i * 14}%`,
+                animationDelay: `${-i * 2.3}s`,
+                animationDuration: `${13 + (i % 3) * 4}s`,
+              }}
+            />
+          ))}
+        </div>
+      )}
       <aside className="desktop-side">
         <a className="brand" href="#home" onClick={() => go("home")}>
           <span className="brand-mark">
@@ -708,12 +722,7 @@ export default function App() {
                 </section>
                 <div className="study-hero">
                   <section className="review-hero">
-                    <div className="hero-top">
-                      <span>
-                        <span className="live-dot" /> 听读复习
-                      </span>
-                      <CalendarDays size={22} />
-                    </div>
+                    <span className="wax" aria-hidden="true">听</span>
                     <div className="hero-count">
                       {queue.length}
                       <span>个知识点等待回想</span>
@@ -729,7 +738,6 @@ export default function App() {
                     >
                       开始听读复习 <ArrowUpRight size={18} />
                     </button>
-                    <div className="hero-rings" aria-hidden="true" />
                   </section>
 
                 </div>
@@ -1373,7 +1381,7 @@ export default function App() {
                     </select>
                   </label>
                   <small className="help">
-                    随身听 v0.3.3 · 数据结构 v1 · 本地优先
+                    随身听 v0.3.4 · 数据结构 v1 · 本地优先
                   </small>
                 </section>
               </>
