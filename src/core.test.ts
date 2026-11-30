@@ -1,6 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import { createEmptyCard } from "ts-fsrs";
-import { database, commitContent, snapshot, audioKey } from "./db";
+import { database, commitContent, snapshot, audioKey, cachedImage } from "./db";
 import { schedule, rate } from "./review";
 import {
   sha256,
@@ -96,6 +96,51 @@ describe("FSRS and local persistence", () => {
   });
 });
 describe("incremental content and repository isolation", () => {
+  it("downloads a shared image once from the pinned commit and retains it for offline cards", async () => {
+    const reading = "![流程图](card-image/flow)";
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+    const image = { id: "flow", path: "assets/flow.png", hash: await sha256(bytes.buffer) };
+    const first = { ...(await entry()), reading_hash: await sha256(reading), images: [image] };
+    const second = { ...first, key: ns + "::math::1.1.2", knowledge_id: "1.1.2" };
+    const remote = { ...manifest(first), items: [first, second] };
+    const fetcher = vi.fn(async (url: string) =>
+      url.includes("/commits/")
+        ? new Response(JSON.stringify({ sha: "c".repeat(40) }))
+        : url.includes("manifest.json")
+          ? new Response(JSON.stringify(remote))
+          : url.includes("flow.png") ? new Response(bytes) : new Response(reading),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const config = { ...defaultConfig, owner: "me", repo: "study" };
+    await syncContent(config, "secret");
+    const imageCalls = fetcher.mock.calls.filter(([url]) => url.includes("flow.png"));
+    expect(imageCalls).toEqual([[expect.stringContaining("flow.png?ref=" + "c".repeat(40)), expect.anything()]]);
+    const offline = await cachedImage(ns, image);
+    expect(offline?.type).toBe("image/png");
+    expect(new Uint8Array(await offline!.arrayBuffer())).toEqual(bytes);
+    expect(await cachedImage("other", image)).toBeUndefined();
+    expect((await snapshot()).items).toHaveLength(2);
+    fetcher.mockClear();
+    await syncContent(config, "secret");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("rejects unsafe image manifest paths and keeps existing cards on corrupted download", async () => {
+    const old = await entry();
+    await commitContent(ns, [old]);
+    const image = { id: "flow", path: "assets/flow.png", hash: "f".repeat(64) };
+    const next = { ...old, title: "更改后", images: [image] };
+    expect(() => validateManifest(manifest({ ...next, images: [{ ...image, path: "../image.png" }] }))).toThrow("图片附件");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      url.includes("/commits/")
+        ? new Response(JSON.stringify({ sha: "c".repeat(40) }))
+        : url.includes("manifest.json")
+          ? new Response(JSON.stringify(manifest(next)))
+          : new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])),
+    ));
+    await expect(syncContent({ ...defaultConfig, owner: "me", repo: "study" }, "secret")).rejects.toThrow("图片格式或校验值不匹配");
+    expect((await snapshot()).items).toEqual([old]);
+    expect(await cachedImage(ns, image)).toBeUndefined();
+  });
   it("preserves history when text changes and archives omitted items", async () => {
     const k = await entry();
     await commitContent(ns, [k]);

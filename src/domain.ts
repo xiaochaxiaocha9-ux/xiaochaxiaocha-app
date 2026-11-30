@@ -24,6 +24,27 @@ export const subjects = [
   },
 ] as const;
 export type Subject = (typeof subjects)[number]["id"];
+export interface CardImage {
+  id: string;
+  path: string;
+  hash: string;
+}
+export const IMAGE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const imageMime = (path: string) =>
+  path.endsWith(".png") ? "image/png" :
+  path.endsWith(".jpg") || path.endsWith(".jpeg") ? "image/jpeg" :
+  path.endsWith(".webp") ? "image/webp" : undefined;
+
+export function hasImageSignature(bytes: Uint8Array, mime: string) {
+  if (mime === "image/png")
+    return [137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte);
+  if (mime === "image/jpeg")
+    return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  return mime === "image/webp" && bytes.length >= 12 &&
+    String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF" &&
+    String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP";
+}
 export interface Entry {
   schema_version: 1;
   subject: Subject;
@@ -38,6 +59,7 @@ export interface Entry {
   listening_hash?: string;
   audio_path?: string;
   audio_hash?: string;
+  images?: CardImage[];
   content_hash: string;
   learning_revision: number;
   status: "active" | "archived" | "deleted";
@@ -157,6 +179,13 @@ export function validateManifest(value: unknown): Manifest {
     )
       throw Error("附件格式无效");
     const entryName = `${e.subject}/${e.knowledge_id}`;
+    if (e.images !== undefined) {
+      if (!Array.isArray(e.images) || e.images.length > 6 ||
+        e.images.some((image) => !image || typeof image.id !== "string" ||
+          !IMAGE_ID.test(image.id) || !safePath(image.path) || !imageMime(image.path) || !hash(image.hash)) ||
+        new Set(e.images.map((image) => image.id)).size !== e.images.length)
+        throw Error(`${entryName}：图片附件格式无效`);
+    }
     if (
       e.source_node_id !== undefined &&
       (typeof e.source_node_id !== "string" ||

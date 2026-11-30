@@ -494,7 +494,7 @@ export default function App() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       await putSetting("backup-at", new Date().toISOString());
-      report("备份已导出，请保存到“文件”或 iCloud Drive；不含令牌和音频");
+      report("备份已导出，请保存到“文件”或 iCloud Drive");
     });
   const row = (k: Knowledge) => {
     const r = reviewMap.get(k.key),
@@ -1102,7 +1102,12 @@ export default function App() {
                       </button>
                     )}
                   </div>
-                  <Suspense fallback={<p className="help">正在排版正文…</p>}><MaskedMarkdown content={current.reading} revealed={recallPhase !== "hidden"} /></Suspense>
+                  <Suspense fallback={<p className="help">正在排版正文…</p>}>
+                    <MaskedMarkdown
+                      content={current.reading} revealed={recallPhase !== "hidden"}
+                      namespace={current.namespace} images={current.images}
+                    />
+                  </Suspense>
                   {current.source_note && (
                     <p className="source-note">来源：{current.source_note}</p>
                   )}
@@ -1301,8 +1306,8 @@ export default function App() {
                     }}
                   />
                   <p className="help">
-                    备份包括阅读资料、复习历史、播放位置和累计收听时长，不含令牌及
-                    MP3。恢复按时间合并；音频可重新下载。
+                    备份包括阅读资料、复习历史、播放位置和累计收听时长，不含令牌、图片和
+                    MP3 文件。恢复后可同步图片，再按需下载音频。
                   </p>
                   <div className="settings-divider" />
                   <p className="help">
@@ -1381,7 +1386,7 @@ export default function App() {
                     </select>
                   </label>
                   <small className="help">
-                    随身听 v0.3.4 · 数据结构 v1 · 本地优先
+                    随身听 v0.3.5 · 数据结构 v1 · 本地优先
                   </small>
                 </section>
               </>

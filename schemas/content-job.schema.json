@@ -51,6 +51,20 @@
           "maxLength": 300000
         },
         "listening_content": { "type": "string", "maxLength": 50000 },
+        "images": {
+          "type": "array",
+          "maxItems": 6,
+          "description": "Local PNG/JPEG/WebP attachments, each up to 5 MiB. File paths are relative to the submission JSON. Reference each id as ![description](card-image/id) in reading_content.",
+          "items": {
+            "type": "object",
+            "required": ["id", "file"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+              "file": { "type": "string", "minLength": 1, "maxLength": 499 }
+            },
+            "additionalProperties": false
+          }
+        },
         "learning_state": {
           "type": "string",
           "description": "Semantic limit: 1-160 UTF-16 code units, matching JS String.length. Detailed notes belong in source_note; Python publisher enforces UTF-16 in addition to this schema's Unicode-character maxLength.",
@@ -84,7 +98,7 @@
             "properties": { "operation": { "enum": ["archive", "delete"] } },
             "required": ["operation"]
           },
-          "then": { "required": ["expected_content_hash"] },
+          "then": { "required": ["expected_content_hash"], "not": { "required": ["images"] } },
           "else": {
             "required": [
               "reading_content",

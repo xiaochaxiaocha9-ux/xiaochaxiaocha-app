@@ -206,6 +206,46 @@ class PublisherTests(unittest.TestCase):
         self.assertFalse((self.c['queue_dir'] / 'transaction.json').exists())
         self.assertEqual(publish.git(self.c, 'status', '--porcelain'), '')
 
+    def test_flowchart_is_snapshotted_and_published_with_card(self):
+        self.init_git_remote()
+        outbox = Path(self.temp.name) / 'outbox'
+        outbox.mkdir()
+        path = outbox / '流程图.png'
+        data = b'\x89PNG\r\n\x1a\n' + b'figure payload'
+        path.write_bytes(data)
+        job = sample(
+            subject='environment', module_id='ENV-TEST', knowledge_id='ENV-TEST',
+            reading_content='![工艺流程图](card-image/flow)',
+            images=[{'id': 'flow', 'file': path.name}],
+        )
+        jid = publish.enqueue(self.c, job, outbox)
+        # Later edits to the source must not change the already submitted card.
+        path.write_bytes(b'replaced after submission')
+        asyncio.run(publish.process(self.c, True))
+        self.assertEqual(publish.job_status(self.c, jid), 'published')
+        manifest = publish.manifest_at(self.c, '@{upstream}')
+        image = manifest['items'][0]['images'][0]
+        self.assertEqual(image['hash'], publish.digest(data))
+        self.assertEqual((self.c['content_repo'] / image['path']).read_bytes(), data)
+        self.assertTrue(publish.git(self.c, 'ls-tree', '@{upstream}', '--', image['path']))
+        self.assertEqual(publish.check_files(self.c['content_repo'] / 'manifest.json', root=self.c['content_repo'])['verified_assets'], 2)
+
+        update = {**job, 'reading_content': job['reading_content'] + '\n\n补充说明',
+                  'expected_content_hash': manifest['items'][0]['content_hash']}
+        del update['images']
+        publish.enqueue(self.c, update, outbox)
+        asyncio.run(publish.process(self.c, True))
+        self.assertEqual(publish.manifest_at(self.c, '@{upstream}')['items'][0]['images'], [image])
+
+    def test_invalid_image_fails_before_the_batch_is_queued(self):
+        outbox = Path(self.temp.name)
+        (outbox / 'flow.png').write_bytes(b'<svg></svg>')
+        job = sample(reading_content='![工艺流程图](card-image/flow)',
+                     images=[{'id': 'flow', 'file': 'flow.png'}])
+        with self.assertRaisesRegex(ValueError, 'valid PNG/JPEG/WebP'):
+            publish.enqueue(self.c, job, outbox)
+        self.assertEqual(list((self.c['queue_dir'] / 'pending').glob('*.json')), [])
+
     def test_unrelated_dirty_file_stops_push_without_overwriting_it(self):
         self.init_git_remote()
         (self.c['content_repo'] / 'personal-note.txt').write_text('do not change')

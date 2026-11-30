@@ -13,6 +13,10 @@
 
 `manifest.revision`是整份清单的版本标识，本机生成方式为按固定顺序排列后的`items`规范JSON摘要，不是Git提交SHA。手机当前检查其64位小写hex格式，但不重新计算整份JSON的规范摘要；不要以此冒充已经验证了整库文件。一次同步通过固定Git提交SHA读取所有资源，并单独检查正文哈希。
 
+## 卡片图片附件
+
+条目可选新增 `images` 数组，元素为 `{"id":"treatment-flow","path":"assets/.../flow.png","hash":"<图片原始字节小写 SHA-256>"}`。同卡 ID 唯一，规则是 `[a-z0-9][a-z0-9_-]{0,63}`，每卡最多 6 张，每张最多 5 MiB。图片路径与正文路径一样相对于 manifest，扩展名为小写 `.png`、`.jpg`、`.jpeg` 或 `.webp`。正文用 `![流程图](card-image/treatment-flow)` 引用 ID。旧条目省略 `images` 仍兼容。改图要同步更新文件哈希、`content_hash` 和索引 `revision`。同一已固定提交提供图片、正文和 manifest。发布工具本地作业填写的是 `images[].file`，见[带图发布示例](PUBLISHING.md#给卡片附上-838-流程图)。
+
 ## 推荐：文字差量交给统一发布器
 
 能够访问本项目目录的发布端使用`publisher.ps1 submit`，只提交本科本批次JSON，不自己覆盖`manifest.json`。MP3走现有Python TTS + 普通Git提交，Git支持二进制；不把MP3转成UTF-8文本去调用文本上传工具。没有二进制上传能力的外部会话只交付听觉文本，由统一发布器合成和上传。资料留在私人仓库。

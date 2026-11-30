@@ -2,13 +2,17 @@ import {
   type Config,
   type Manifest,
   type Knowledge,
+  type CardImage,
   namespaceOf,
   keyOf,
   safePath,
   validateManifest,
   sha256,
+  imageMime,
+  hasImageSignature,
+  MAX_IMAGE_BYTES,
 } from "./domain";
-import { database, commitContent, audioKey } from "./db";
+import { database, commitContent, audioKey, imageKey } from "./db";
 export class GitHubError extends Error {
   constructor(
     public code: string,
@@ -111,6 +115,7 @@ export async function syncContent(
   let added = 0,
     updated = 0;
   const next: Knowledge[] = [];
+  const checkedImages = new Set<string>();
   for (const e of manifest.items) {
     const key = keyOf(ns, e),
       prev = map.get(key);
@@ -125,7 +130,7 @@ export async function syncContent(
     let reading = prev?.reading || "";
     if (
       e.status === "active" &&
-      (!prev || prev.reading_hash !== e.reading_hash)
+      (!prev?.reading || prev.reading_hash !== e.reading_hash)
     ) {
       onProgress(`正在获取：${e.title}`);
       const bytes = await (
@@ -134,6 +139,23 @@ export async function syncContent(
       if ((await sha256(bytes)) !== e.reading_hash)
         throw Error("正文校验失败，本次同步未写入，请重试");
       reading = new TextDecoder().decode(bytes);
+    }
+    if (e.status === "active") {
+      for (const image of e.images ?? []) {
+        const cacheKey = imageKey(ns, image);
+        if (checkedImages.has(cacheKey)) continue;
+        checkedImages.add(cacheKey);
+        const mime = imageMime(image.path)!;
+        const cached = await db.get("settings", cacheKey);
+        if (cached instanceof Blob && cached.type === mime) continue;
+        onProgress(`正在获取图片：${e.title}`);
+        try {
+          await importImage(c, token, ref, image, mime, cacheKey, db);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "图片读取失败";
+          throw Error(`${e.title} / ${image.id}：${reason}；已同步的资料仍可使用`);
+        }
+      }
     }
     if (!prev) added++;
     else if (prev.content_hash !== e.content_hash || prev.status !== e.status)
@@ -151,6 +173,24 @@ export async function syncContent(
     updated,
     total: next.filter((k) => k.status === "active").length,
   };
+}
+async function importImage(
+  config: Config, token: string, ref: string, image: CardImage, mime: string,
+  cacheKey: string, db: Awaited<ReturnType<typeof database>>,
+) {
+  const response = await raw(config, token, resolve(config, image.path), ref);
+  if (Number(response.headers.get("content-length")) > MAX_IMAGE_BYTES)
+    throw Error("图片超过 5 MiB");
+  const blob = await response.blob();
+  if (blob.size > MAX_IMAGE_BYTES) throw Error("图片超过 5 MiB");
+  const bytes = await blob.arrayBuffer();
+  if (!hasImageSignature(new Uint8Array(bytes), mime) || await sha256(bytes) !== image.hash)
+    throw Error("图片格式或校验值不匹配");
+  try {
+    await db.put("settings", new Blob([bytes], { type: mime }), cacheKey);
+  } catch {
+    throw Error("存储空间不足，无法缓存图片");
+  }
 }
 let audioEpoch = 0;
 const audioRequests = new Map<string, Promise<Blob>>();

@@ -4,6 +4,7 @@ All private runtime state must stay outside the public app source tree (or in .l
 from __future__ import annotations
 import argparse
 import asyncio
+import base64
 import copy
 import hashlib
 import json
@@ -18,10 +19,15 @@ import tempfile
 import time
 import uuid
 from contextlib import contextmanager
-from content_contract import utf16_length, validate_manifest, validate_transition, check_files
+from content_contract import (
+    IMAGE_ID, MAX_IMAGE_BYTES, check_files, image_suffix, safe_path,
+    utf16_length, valid_image_bytes, validate_manifest, validate_transition,
+)
 
 SUBJECTS = {'politics', 'english', 'math', 'environment'}
 PUBLIC_ROOT = Path(__file__).resolve().parents[1]
+PUBLISHED_ASSET = re.compile(r'assets/[a-f0-9]{2}/[a-f0-9]{64}\.(?:md|txt|mp3|png|jpg|jpeg|webp)')
+IMAGE_REFERENCE = re.compile(r'!\[[^\]\r\n]*\]\(<?card-image/([a-z0-9][a-z0-9_-]{0,63})(?=[\s)>])')
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -89,6 +95,23 @@ def validate(job):
             raise ValueError('Only confirmed learned material with source_note may be published')
         if not isinstance(job.get('reading_content'), str) or not job['reading_content'].strip():
             raise ValueError('reading_content required')
+        images = job.get('images', [])
+        if not isinstance(images, list) or len(images) > 6:
+            raise ValueError('images must be an array with at most 6 attachments')
+        ids = set()
+        refs = set(IMAGE_REFERENCE.findall(job['reading_content']))
+        if len(refs) > 6:
+            raise ValueError('A card may reference at most 6 attached images')
+        for image in images:
+            if (not isinstance(image, dict) or set(image) != {'id', 'file'} or
+                not isinstance(image['id'], str) or not IMAGE_ID.fullmatch(image['id']) or
+                not safe_path(image['file']) or not image_suffix(image['file'])):
+                raise ValueError('Image requires a valid id and a relative PNG/JPEG/WebP file')
+            if image['id'] in ids:
+                raise ValueError('Duplicate image id: ' + image['id'])
+            if image['id'] not in refs:
+                raise ValueError('Image is missing a Markdown reference: card-image/' + image['id'])
+            ids.add(image['id'])
         listening = job.get('listening_content', '')
         if not isinstance(listening, str):
             raise ValueError('listening_content must be plain text')
@@ -99,6 +122,8 @@ def validate(job):
         overrides = job.get('tts', {})
         if not isinstance(overrides, dict) or set(overrides) - {'voice', 'rate'} or any(not isinstance(v, str) or not 0 < len(v) <= 128 for v in overrides.values()):
             raise ValueError('Jobs may override voice/rate only, using short string values')
+    elif 'images' in job:
+        raise ValueError('Images may only be supplied when publishing card content')
     return job
 
 def payload_items(payload):
@@ -124,12 +149,36 @@ def ensure_enabled(c, items):
     if any(item['subject'] not in enabled for item in items):
         raise ValueError('This subject is disabled for new submissions; existing published materials are preserved')
 
-def enqueue(c, payload):
+def enqueue(c, payload, input_dir=None):
     items = payload_items(payload)
     ensure_enabled(c, items)
     jid = f'{time.time_ns()}-{uuid.uuid4().hex}'
+    queued = []
+    total = 0
+    for i, item in enumerate(items):
+        job = dict(item, job_id=f'{jid}-{i}')
+        if '_image_data' in job:
+            raise ValueError('Use images[].file to submit image attachments')
+        if job.get('images'):
+            if input_dir is None:
+                raise ValueError('Image file paths need a submission directory')
+            root = Path(input_dir).resolve()
+            job['_image_data'] = {}
+            for image in job['images']:
+                path = (root / image['file']).resolve()
+                if not path.is_relative_to(root) or not path.is_file():
+                    raise ValueError('Image file missing or outside the submission directory: ' + image['file'])
+                with path.open('rb') as source:
+                    data = source.read(MAX_IMAGE_BYTES + 1)
+                if not valid_image_bytes(data, image_suffix(image['file'])):
+                    raise ValueError('Expected a valid PNG/JPEG/WebP image up to 5 MiB: ' + image['file'])
+                total += len(data)
+                if total > 32 * 1024 * 1024:
+                    raise ValueError('Images exceed 32 MiB per batch; submit smaller batches')
+                job['_image_data'][image['id']] = base64.b64encode(data).decode('ascii')
+        queued.append(job)
     # A complete lesson batch enters the queue with one atomic rename.
-    job = {'schema_version': 1, 'job_id': jid, 'items': [dict(item, job_id=f'{jid}-{i}') for i, item in enumerate(items)]}
+    job = {'schema_version': 1, 'job_id': jid, 'items': queued}
     atomic(c['queue_dir'] / 'pending' / (jid + '.json'), canonical(job))
     return jid
 
@@ -194,6 +243,21 @@ def asset(repo: Path, data: bytes, suffix: str):
     atomic(repo / path, data)
     return path, sha
 
+def card_images(repo, job, existing, reading):
+    refs = set(IMAGE_REFERENCE.findall(reading))
+    images = {image['id']: image for image in (existing or {}).get('images', [])}
+    for image in job.get('images', []):
+        key = image['id']
+        data = base64.b64decode(job.get('_image_data', {}).get(key, ''), validate=True)
+        suffix = image_suffix(image['file'])
+        if not valid_image_bytes(data, suffix):
+            raise ValueError('Missing or invalid queued image: ' + key)
+        path, sha = asset(repo, data, 'jpg' if suffix == 'jpeg' else suffix)
+        images[key] = {'id': key, 'path': path, 'hash': sha}
+    if refs - images.keys():
+        raise ValueError('Markdown images are missing attachments: ' + ', '.join(sorted(refs - images.keys())))
+    return [images[key] for key in sorted(refs)]
+
 async def apply_job(c, manifest, job, tts=None):
     validate(job)
     jobs = manifest.setdefault('applied_jobs', [])
@@ -228,6 +292,9 @@ async def apply_job(c, manifest, job, tts=None):
             entry[key] = existing[key]
     entry.update(status='active', order=job.get('order', 0), learning_revision=(existing or {}).get('learning_revision', 1))
     reading = job['reading_content'].replace('\r\n', '\n').strip() + '\n'
+    images = card_images(repo, job, existing, reading)
+    if images:
+        entry['images'] = images
     entry['reading_path'], entry['reading_hash'] = asset(repo, reading.encode('utf-8'), 'md')
     listening = job.get('listening_content', '').replace('\r\n', '\n').strip()
     if listening:
@@ -247,7 +314,9 @@ async def apply_job(c, manifest, job, tts=None):
                 entry['audio_signature'] = audio_signature
             finally:
                 temp.unlink(missing_ok=True)
-    if existing and job.get('change') == 'substantive' and (existing.get('reading_hash') != entry['reading_hash'] or existing.get('listening_hash') != entry.get('listening_hash')):
+    if existing and job.get('change') == 'substantive' and any(
+        existing.get(key) != entry.get(key) for key in ('reading_hash', 'listening_hash', 'images')
+    ):
         entry['learning_revision'] += 1
     entry['content_hash'] = digest(canonical(entry))
     if existing:
@@ -294,9 +363,10 @@ def dirty_paths(c):
 def staged_files(stage, manifest):
     files = ['.gitattributes', 'manifest.json']
     for item in manifest['items']:
-        for kind in ['reading', 'listening', 'audio']:
-            name = item.get(kind + '_path')
-            if name and re.fullmatch(r'assets/[a-f0-9]{2}/[a-f0-9]{64}\.(?:md|txt|mp3)', name) and (stage / name).is_file():
+        names = [item.get(kind + '_path') for kind in ['reading', 'listening', 'audio']]
+        names.extend(image['path'] for image in item.get('images', []))
+        for name in names:
+            if name and PUBLISHED_ASSET.fullmatch(name) and (stage / name).is_file():
                 files.append(name)
     return sorted(set(files))
 
@@ -340,7 +410,7 @@ def finish_transaction(c):
     if stage.parent != c['queue_dir'].resolve() or not stage.name.startswith('stage-'):
         raise ValueError('Invalid saved publisher transaction path')
     files = transaction['files']
-    if any(name not in ['.gitattributes', 'manifest.json'] and not re.fullmatch(r'assets/[a-f0-9]{2}/[a-f0-9]{64}\.(?:md|txt|mp3)', name) for name in files):
+    if any(name not in ['.gitattributes', 'manifest.json'] and not PUBLISHED_ASSET.fullmatch(name) for name in files):
         raise ValueError('Invalid saved publisher asset path')
     if any(not re.fullmatch(r'[\w-]+\.json', name) for name in transaction['pending']):
         raise ValueError('Invalid saved publisher queue path')
@@ -507,11 +577,11 @@ def main():
                 write_manifest(c,{'schema_version':1,'items':[],'applied_jobs':[]})
             print('Private content layout ready; no master model was read or changed.')
         elif args.command=='enqueue':
-            print('Queued:',enqueue(c,load(args.input)))
+            print('Queued:',enqueue(c,load(args.input),args.input.parent))
         elif args.command=='submit':
             if not 0 <= args.wait <= 600:
                 raise ValueError('--wait must be between 0 and 600 seconds')
-            jid = enqueue(c, load(args.input))
+            jid = enqueue(c, load(args.input), args.input.parent)
             print(json.dumps({'job_id': jid, 'state': 'pending'}), flush=True)
             try:
                 asyncio.run(process(c, args.push, args.wait))
@@ -535,7 +605,7 @@ def main():
             path = c['content_repo'] / 'manifest.json'
             items = load(path)['items'] if path.exists() else []
             selected = [e for e in items if e['subject'] == args.subject and (not args.node or e.get('source_node_id', e['knowledge_id']) == args.node)]
-            print(json.dumps([{k: e.get(k) for k in ['subject','module_id','source_node_id','knowledge_id','title','reading_path','listening_path','learning_state','status','content_hash']} for e in selected], ensure_ascii=False, indent=2))
+            print(json.dumps([{k: e.get(k) for k in ['subject','module_id','source_node_id','knowledge_id','title','reading_path','listening_path','images','learning_state','status','content_hash']} for e in selected], ensure_ascii=False, indent=2))
         elif args.command=='merge-chapter':
             with lock(c):
                 merge_chapter(c,args.subject,args.module,args.chapter,args.output)

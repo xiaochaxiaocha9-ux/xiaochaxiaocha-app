@@ -47,6 +47,8 @@
 
 source_note为单数，写可追溯的教材印刷/PDF页码或主模型章节、教学记录ID；不要复制完整主模型、个人原答案或长篇学习日志。learning_state如实写“已讲，待独立检查”等，仅作来源说明。confirmed_learned:true只表示确已讲授，不表示掌握。
 
+838 流程图可导出为 PNG，随批次放在同一目录或子目录。正文写 `![流程图](card-image/treatment-flow)`，该卡加入 `"images":[{"id":"treatment-flow","file":"figures/流程图.png"}]`。沿用下一节的 `submit` 命令，工具负责随卡发布。详见 `docs/PUBLISHING.md` 带图示例。
+
 更新旧条目须读取其原正文，提供最新manifest的expected_content_hash。排版、普通补充用change:minor；概念纠错、必要条件或记忆对象实质改变用change:substantive。冲突须重新读取并合并，不只替换哈希强行覆盖。音频路径、哈希、content_hash和learning_revision由工具生成。
 
 五、一次提交，统一上传

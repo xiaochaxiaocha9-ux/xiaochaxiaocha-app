@@ -10,6 +10,22 @@ import sys
 
 SUBJECTS = {'politics', 'english', 'math', 'environment'}
 HASH = re.compile(r'[a-f0-9]{64}')
+IMAGE_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
+IMAGE_SUFFIXES = {'png', 'jpg', 'jpeg', 'webp'}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+def image_suffix(path):
+    suffix = path.rsplit('.', 1)[-1].lower()
+    return suffix if suffix in IMAGE_SUFFIXES and '.' in path.rsplit('/', 1)[-1] else None
+
+def valid_image_bytes(data, suffix):
+    if not 0 < len(data) <= MAX_IMAGE_BYTES:
+        return False
+    if suffix == 'png':
+        return data.startswith(b'\x89PNG\r\n\x1a\n')
+    if suffix in ('jpg', 'jpeg'):
+        return data.startswith(b'\xff\xd8\xff')
+    return suffix == 'webp' and data.startswith(b'RIFF') and data[8:12] == b'WEBP'
 
 def utf16_length(value):
     # JavaScript String.length counts UTF-16 code units, not Python code points.
@@ -65,6 +81,20 @@ def manifest_errors(manifest):
             if kind == 'reading' or item.get(kind + '_path'):
                 if not safe_path(item.get(kind + '_path')): fail(kind + '_path', 'is not a safe relative path')
                 if not hashed(item.get(kind + '_hash')): fail(kind + '_hash', 'must be 64 lowercase hex characters')
+        images = item.get('images', [])
+        if not isinstance(images, list) or len(images) > 6:
+            fail('images', 'must be an array with at most 6 attachments')
+        else:
+            image_ids = set()
+            for image in images:
+                if (not isinstance(image, dict) or not isinstance(image.get('id'), str) or
+                    not IMAGE_ID.fullmatch(image['id']) or image['id'] in image_ids or
+                    not safe_path(image.get('path')) or
+                    not any(image['path'].endswith('.' + ext) for ext in IMAGE_SUFFIXES) or
+                    not hashed(image.get('hash'))):
+                    fail('images', 'requires a unique id, safe PNG/JPEG/WebP path and SHA-256')
+                else:
+                    image_ids.add(image['id'])
         if not hashed(item.get('content_hash')): fail('content_hash', 'must be a 64-character version token')
         if 'source_node_id' in item:
             source, kid = item['source_node_id'], item.get('knowledge_id')
@@ -119,17 +149,22 @@ def verify_assets(manifest, root):
     root = Path(root).resolve()
     checked = set()
     for item in manifest['items']:
-        for kind in ['reading', 'listening', 'audio']:
-            path = item.get(kind + '_path')
-            if not path: continue
-            expected = item[kind + '_hash']
-            if (path, expected) in checked: continue
+        assets = [(kind, item[kind + '_path'], item[kind + '_hash'])
+                  for kind in ['reading', 'listening', 'audio'] if item.get(kind + '_path')]
+        assets.extend(('image', image['path'], image['hash']) for image in item.get('images', []))
+        for kind, path, expected in assets:
+            if (kind, path, expected) in checked: continue
             target = (root / path).resolve()
             if not target.is_relative_to(root) or not target.is_file():
                 raise ValueError(f"{item['subject']}/{item['knowledge_id']}: {kind}_path resource missing or outside root")
-            if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+            if kind == 'image' and target.stat().st_size > MAX_IMAGE_BYTES:
+                raise ValueError(f"{item['subject']}/{item['knowledge_id']}: image exceeds 5 MiB")
+            data = target.read_bytes()
+            if kind == 'image' and not valid_image_bytes(data, image_suffix(path)):
+                raise ValueError(f"{item['subject']}/{item['knowledge_id']}: invalid image format")
+            if hashlib.sha256(data).hexdigest() != expected:
                 raise ValueError(f"{item['subject']}/{item['knowledge_id']}: {kind}_hash does not match file bytes")
-            checked.add((path, expected))
+            checked.add((kind, path, expected))
     return len(checked)
 
 def read(path): return json.loads(Path(path).read_text(encoding='utf-8-sig'))

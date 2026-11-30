@@ -62,6 +62,7 @@ py -3 -m venv .venv
 | `learning_state`          | 可选；非空，最多160个UTF-16单位；长说明放source_note，不转换为FSRS或掌握度 |
 | `title`                   | 当前派生内容的清晰标题                                           |
 | `reading_content`         | 小型 Markdown，可用 `$...$` 和 `$$...$$`                         |
+| `images`                  | 可选，随卡发布的图片附件；见下方流程图示例 |
 | `listening_content`       | 适合连续收听的纯文本；不适合听则留空                             |
 | `confirmed_learned`       | 必须为 true；由教学会话依据实际已讲内容确认，不代表掌握          |
 | `source_note`             | 主模型章节 / 节点 / 教学记录定位，不包含用户个人答题或私密信息   |
@@ -84,6 +85,27 @@ py -3 -m venv .venv
 
 初次发布不读取主模型的掌握证据，所有手机卡片都从“尚未复习”开始。原节点只讲过部分时，只导出实际讲过的部分，在来源中注明范围，不能把整章或未教内容塞入该条。
 
+## 给卡片附上 838 流程图
+
+将流程图导出为 PNG，和批次 JSON 放在同一目录（或子目录）。不必手动上传 GitHub。其他学科也可以用同一格式。
+
+在该卡的 JSON 中加入下面两个字段，其余字段按平常填写：
+
+```json
+{
+  "reading_content": "## 工艺流程\n\n![污水处理流程图](card-image/treatment-flow)\n\n工艺要点写在这里。",
+  "images": [
+    { "id": "treatment-flow", "file": "figures/污水处理流程.png" }
+  ]
+}
+```
+
+其中 `file` 是相对于批次 JSON 的本地文件路径，`card-image/treatment-flow` 里的 ID 必须与 `images` 中的 `id` 一致，正文中保持这种内联写法。支持 PNG、JPEG 和 WebP，每卡最多 6 张，每张最多 5 MiB，同一批图片最多 32 MiB。图片随原来的 `submit` 命令一起入队、校验并发布。不使用公网图片链接，也不需要在作业里填 Base64。
+
+修改已有卡时，正文保留原图片引用即可复用附件，替换同一张图时用同一 ID 提交新的文件，删掉引用即从该卡移除图片。纯排版补图可用 `minor`；改变工艺要点的图用 `substantive`。和文字修改一样，需要填最新的 `expected_content_hash`。
+
+手机更新到 v0.3.5 或更高后，点「同步资料」即可看到图片。同一张图后续同步会复用本机缓存，可离线打开。换机恢复 JSON 备份后，同步资料可补齐图片。
+
 ## 自动生成物
 
 私人仓库布局：
@@ -93,6 +115,7 @@ manifest.json
 assets/ab/<完整sha256>.md
 assets/cd/<完整sha256>.txt
 assets/ef/<完整sha256>.mp3
+assets/ab/<完整sha256>.png
 ```
 
 正文与听觉文本规范换行为 LF，正文末尾保留换行。生成的索引为 v1，包含所有浏览字段、reading/listening/audio 路径及各自 SHA-256、`content_hash`、`learning_revision` 和 `status`。`revision` 是排序后的索引条目摘要。资源内容寻址，未变更的资源不重写；听觉文本与 TTS 设置未变就复用原 MP3。

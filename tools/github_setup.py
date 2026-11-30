@@ -48,13 +48,17 @@ def main():
             if not meta.get('private'):raise ValueError('Expected private content repository')
             ref=api(a.owner,f'/repos/{a.owner}/{a.repo}/commits/main')['sha']
             manifest=json.loads(api(a.owner,f'/repos/{a.owner}/{a.repo}/contents/manifest.json?ref={ref}',raw=True))
+            from content_contract import validate_manifest, valid_image_bytes, image_suffix
+            from urllib.parse import quote
+            validate_manifest(manifest)
             count=0
             for item in manifest['items']:
-                for kind in ['reading','listening','audio']:
-                    path=item.get(kind+'_path')
-                    if not path:continue
-                    data=api(a.owner,f'/repos/{a.owner}/{a.repo}/contents/{path}?ref={ref}',raw=True)
-                    if hashlib.sha256(data).hexdigest()!=item[kind+'_hash']:raise ValueError('Remote asset hash mismatch')
+                assets = [(kind, item[kind+'_path'], item[kind+'_hash']) for kind in ['reading','listening','audio'] if item.get(kind+'_path')]
+                assets.extend(('image', image['path'], image['hash']) for image in item.get('images', []))
+                for kind, path, expected in assets:
+                    data=api(a.owner,f'/repos/{a.owner}/{a.repo}/contents/{quote(path)}?ref={ref}',raw=True)
+                    if hashlib.sha256(data).hexdigest()!=expected:raise ValueError('Remote asset hash mismatch')
+                    if kind=='image' and not valid_image_bytes(data, image_suffix(path)):raise ValueError('Remote image format or size invalid')
                     count+=1
             print(json.dumps({'private':True,'nodes':len(manifest['items']),'verified_assets':count,'commit':ref}))
     except Exception as error:

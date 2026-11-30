@@ -1,5 +1,6 @@
 import { openDB, type DBSchema } from "idb";
-import type { Knowledge, Review, ReviewEvent, Position } from "./domain";
+import type { CardImage, Knowledge, Review, ReviewEvent, Position } from "./domain";
+import { imageMime } from "./domain";
 interface Schema extends DBSchema {
   knowledge: { key: string; value: Knowledge };
   reviews: { key: string; value: Review };
@@ -50,3 +51,8 @@ export async function commitContent(namespace: string, items: Knowledge[]) {
 }
 export const audioKey = (k: Knowledge) =>
   `${k.namespace}::${k.audio_path}::${k.audio_hash}`;
+export const imageKey = (namespace: string, image: CardImage) =>
+  `card-image:${namespace}:${imageMime(image.path)}:${image.hash}`;
+export async function cachedImage(namespace: string, image: CardImage) {
+  return setting<Blob | undefined>(imageKey(namespace, image), undefined);
+}
