@@ -24,6 +24,12 @@ import {
 } from "lucide-react";
 import { RecallActions, type RecallPhase } from "./RecallActions";
 import { Toast } from "./Toast";
+import {
+  OptionDistributionEntry,
+  OptionDistributionPage,
+  isOptionDistributionPage,
+  type OptionDistributionRoute,
+} from "./OptionDistribution";
 import { pickNext, readyToStudy } from "./study";
 import { database, snapshot, setting, putSetting, audioKey } from "./db";
 import {
@@ -58,7 +64,8 @@ import {
   listeningTime,
   type ListeningSession,
 } from "./listening";
-type Page = "home" | "subject" | "read" | "player" | "review" | "settings";
+const mainPages = ["home", "subject", "read", "player", "review", "settings"] as const;
+type Page = (typeof mainPages)[number] | OptionDistributionRoute;
 const MaskedMarkdown = lazy(() => import("./MaskedMarkdown").then(m => ({ default: m.MaskedMarkdown })));
 const dateText = (s: string | Date) =>
   new Date(s).toLocaleString("zh-CN", {
@@ -180,10 +187,9 @@ export default function App() {
   useEffect(() => {
     const listener = () => {
       const p = location.hash.slice(1);
-      if (
-        ["home", "subject", "read", "player", "review", "settings"].includes(p)
-      )
-        setPage(p as Page);
+      const page = mainPages.find((route) => route === p);
+      if (page) setPage(page);
+      else if (isOptionDistributionPage(p)) setPage(p);
     };
     window.addEventListener("hashchange", listener);
     listener();
@@ -609,7 +615,9 @@ export default function App() {
                   ? "听读复习"
                   : page === "player"
                     ? "随身听"
-                    : "知识资料"}
+                    : isOptionDistributionPage(page)
+                      ? "选项分布"
+                      : "知识资料"}
           </span>
           <div className="top-actions">
             <span className="connection">
@@ -811,7 +819,11 @@ export default function App() {
                     </span>
                   </div>
                 )}
+                <OptionDistributionEntry onOpen={() => go("option-distribution")} />
               </>
+            )}
+            {isOptionDistributionPage(page) && (
+              <OptionDistributionPage route={page} onNavigate={go} />
             )}
             {page === "subject" && (
               <>
