@@ -8,34 +8,45 @@ const distributionSubjects = [
     title: "政治真题多选",
     coverage: "2016–2026 · 176 题",
     charts: [
-      { file: "chart1_year_size.png", title: "每年 2、3、4 项答案的题数", width: 1639, height: 840 },
-      { file: "chart2_position.png", title: "按题号的字母出现率与平均选项数", width: 1639, height: 1200 },
-      { file: "chart3_combos.png", title: "答案组合频数", width: 1639, height: 840 },
-      { file: "chart4_shizheng.png", title: "时政题（32、33）与前面题目的对照", width: 1520, height: 800 },
+      {
+        file: "chart1_year_size.png",
+        title: "每年 2、3、4 项答案的题数",
+        width: 1639, height: 840,
+        takeaway: "176 题中，两项 33 题（19%），三项 99 题（56%），全选 44 题（25%）。比较 2016–2020 和 2022–2026 两段各 80 题，两项从 9 题增至 21 题，全选从 25 题降至 14 题，三项分别是 46、45 题。",
+      },
+      {
+        file: "chart2_position.png",
+        title: "按题号的字母出现率与平均选项数",
+        width: 1639, height: 1200,
+        takeaway: "第 18–20、27–28 题的平均选项数相对较少，每个题号只统计了 11 题。A、B、C、D 的总体出现率约 74%–79%，复查时不用凑字母。",
+      },
+      {
+        file: "chart3_combos.png",
+        title: "答案组合频数",
+        width: 1594, height: 817,
+        takeaway: "四种三项组合各出现 24–25 次。红框标记六种两项组合，AC 出现 11 次，BC 和 AD 各 3 次，并列最少。",
+      },
+      {
+        file: "chart4_shizheng.png",
+        title: "时政题（32、33）与前面题目的对照",
+        width: 1520, height: 800,
+        takeaway: "时政题全选 9/22（41%），第 18–31 题全选 35/154（23%）。时政组只有 22 题，比例供复查时参考。",
+      },
     ],
-    notesTitle: "政治多选答案分布速记（真题 2016–2026，n=176）",
+    notesTitle: "考场复查速记",
+    notesIntro: "先按题干和选项内容判断。下列数字来自历年答案键，多选错一项整题不得分。",
     notes: [
       {
-        title: "硬规律",
-        lines: [
-          "时政题（第 32、33 题）：11 年从未出现 2 项答案（n=22，全是 3–4 项）。只勾两项时默认自己漏选，回头再审剩下两项。",
-          "选项个数基准：3 项 56%、全选 25%、2 项 19%，无 1 项答案。",
-        ],
+        title: "时政题只选了两项",
+        detail: "第 32、33 题共 22 题，样本里都是三项或全选。只选两项时，重点复查剩下两项。",
       },
       {
-        title: "可用的先验",
-        lines: [
-          "三项已定、第四项纯赌：历史上变全选 65% vs 恰好三项 35%（分母 68–69）→ 偏勾。前提：三项可靠、第四项内容不明显错。",
-          "只定下两项时：答案恰好就是这两项的只有 3%–11% → 默认还要再添，重点复查剩下两项。",
-          "时政全选率 41%（9/22），高于前面题目的 23%——次级提示，样本小。",
-        ],
+        title: "三项有把握，第四项犹豫",
+        detail: "在包含同一组三项的历史答案中，全选占约 64%–65%（44/68 或 44/69）。用这个比例提醒自己复查第四项的条件和用词。",
       },
       {
-        title: "不要用的",
-        lines: [
-          '字母配额：A/B/C/D 出现率 74%–79%，基本均匀，"选 C 多"不成立，复查不用数字母。',
-          "老印象：全选在逐年减少（2025 年 2 题、2026 年 1 题），2 项在增多；别拿早年分布套新卷。",
-        ],
+        title: "两项有把握，其余待定",
+        detail: "在包含同一对选项的历史答案中，恰好只选这两项的比例约 3%–11%，随组合而变。回到题干，把剩下两项逐个判断。",
       },
     ],
   },
@@ -75,26 +86,30 @@ export function OptionDistributionPage({ route, onNavigate }: {
       <h1>{subject?.title ?? "选项分布"}</h1>
       {subject ? (
         <>
-          <p className="distribution-hint">点击图片查看原图</p>
+          <p className="distribution-hint">{subject.coverage}</p>
+          <article className="panel markdown distribution-notes">
+            <h2>{subject.notesTitle}</h2>
+            <p>{subject.notesIntro}</p>
+            <ul>
+              {subject.notes.map(({ title, detail }) => (
+                <li key={title}><strong>{title}。</strong>{detail}</li>
+              ))}
+            </ul>
+          </article>
+          <p className="distribution-hint distribution-chart-hint">点击图片查看大图</p>
           <div className="distribution-charts">
-            {subject.charts.map(({ file, title, width, height }) => {
+            {subject.charts.map(({ file, title, width, height, takeaway }) => {
               const src = `${import.meta.env.BASE_URL}option-distribution/${subject.id}/${file}`;
               return (
-                <a className="panel distribution-chart" key={file} href={src} target="_blank" rel="noopener" aria-label={`查看原图：${title}`}>
-                  <img src={src} alt={title} width={width} height={height} />
-                </a>
+                <figure className="panel distribution-chart" key={file}>
+                  <a href={src} target="_blank" rel="noopener" aria-label={`查看大图：${title}`}>
+                    <img src={src} alt={title} width={width} height={height} />
+                  </a>
+                  <figcaption>{takeaway}</figcaption>
+                </figure>
               );
             })}
           </div>
-          <article className="panel markdown distribution-notes">
-            <h2>{subject.notesTitle}</h2>
-            {subject.notes.map(({ title, lines }) => (
-              <section key={title}>
-                <h3>{title}</h3>
-                <ul>{lines.map((line) => <li key={line}>{line}</li>)}</ul>
-              </section>
-            ))}
-          </article>
         </>
       ) : (
         <div className="panel distribution-subjects">
