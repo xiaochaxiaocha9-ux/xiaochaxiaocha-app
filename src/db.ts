@@ -1,6 +1,7 @@
 import { openDB, type DBSchema } from "idb";
 import type { CardImage, Knowledge, Review, ReviewEvent, Position } from "./domain";
 import { imageMime } from "./domain";
+import { studyRoundRange, type StudyRound } from "./study";
 interface Schema extends DBSchema {
   knowledge: { key: string; value: Knowledge };
   reviews: { key: string; value: Review };
@@ -33,11 +34,13 @@ export async function putSetting(key: string, value: unknown) {
 }
 export async function snapshot() {
   const db = await database();
-  return {
-    items: await db.getAll("knowledge"),
-    reviews: await db.getAll("reviews"),
-    positions: await db.getAll("positions"),
-  };
+  const tx = db.transaction(["knowledge", "reviews", "positions", "settings"]);
+  const [items, reviews, positions, rounds] = await Promise.all([
+    tx.objectStore("knowledge").getAll(), tx.objectStore("reviews").getAll(),
+    tx.objectStore("positions").getAll(), tx.objectStore("settings").getAll(studyRoundRange()),
+  ]);
+  await tx.done;
+  return { items, reviews, positions, rounds: rounds as StudyRound[] };
 }
 export async function commitContent(namespace: string, items: Knowledge[]) {
   const db = await database(),

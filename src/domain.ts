@@ -90,6 +90,8 @@ export interface Practice {
   day: string;
   remaining: 0 | 1 | 2;
   ready_at: string;
+  round?: string;
+  second_pass?: true;
 }
 export const MAX_REVIEW_DAYS = 5;
 export const localDay = (now = new Date()) =>

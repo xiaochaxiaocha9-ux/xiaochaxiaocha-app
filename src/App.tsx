@@ -30,7 +30,7 @@ import {
   isOptionDistributionPage,
   type OptionDistributionRoute,
 } from "./OptionDistribution";
-import { pickNext, readyToStudy } from "./study";
+import { pickNext, studyPlan, studyRoundKey, type StudyRound } from "./study";
 import { database, snapshot, setting, putSetting, audioKey } from "./db";
 import {
   subjects,
@@ -38,7 +38,6 @@ import {
   namespaceOf,
   active,
   due,
-  dueQueue,
   reviewDue,
   type Config,
   type Knowledge,
@@ -80,6 +79,7 @@ export default function App() {
     [selected, setSelected] = useState<string>(),
     [items, setItems] = useState<Knowledge[]>([]),
     [reviews, setReviews] = useState<Review[]>([]),
+    [rounds, setRounds] = useState<StudyRound[]>([]),
     [cached, setCached] = useState(new Set<string>()),
     [config, setConfig] = useState<Config>(defaultConfig),
     [token, setToken] = useState(""),
@@ -127,6 +127,7 @@ export default function App() {
     const data = await snapshot();
     setItems(data.items);
     setReviews(data.reviews);
+    setRounds(data.rounds);
     const db = await database();
     setCached(new Set(await db.getAllKeys("audio")));
     await refreshStatistics();
@@ -290,7 +291,6 @@ export default function App() {
   }, [notice]);
   const visible = useMemo(() => items.filter((k) => k.namespace === namespace && active(k)), [items, namespace]),
     listeningStats = useMemo(() => listeningTotals(listening, namespace), [listening, namespace]),
-    queue = dueQueue(visible, reviews, new Date(tick)),
     reviewMap = new Map(reviews.map((r) => [r.key, r])),
     current = items.find((k) => k.key === selected),
     subjectInfo = subjects.find((s) => s.id === subject)!,
@@ -301,6 +301,23 @@ export default function App() {
   const practice = currentReview?.revision === current?.learning_revision
     ? currentReview?.practice
     : undefined;
+  const studyPlans = useMemo(() => {
+    const stored = new Map(rounds.map(round => [studyRoundKey(round), round]));
+    return new Map(subjects.map(({ id }) => [id, studyPlan(visible, reviews, namespace, id,
+      stored.get(studyRoundKey({ namespace, subject: id })), new Date(tick))]));
+  }, [visible, reviews, namespace, rounds, tick]);
+  const queue = [...studyPlans.values()].flatMap(plan => plan.pending);
+  const reviewPlans = subjects.filter(({ id }) => reviewSubject === "all" || id === reviewSubject)
+    .map(subject => ({ subject, plan: studyPlans.get(subject.id)! }));
+  const currentPlan = current?.namespace === namespace ? studyPlans.get(current.subject) : undefined;
+  const currentRoundEntry = currentPlan?.states.find(({ card }) => card.key === current?.key);
+  const recordedPractice = currentRoundEntry ? currentRoundEntry.practice : practice;
+  const recallReady = Boolean(current && currentPlan?.eligible.has(current.key));
+  const recallHint = !currentPlan || !current ? "" : recallReady ? "先回想，再揭示"
+    : practice?.remaining === 1 && currentPlan.phase === 1 ? "已过 1 遍 · 等本科第一遍完成"
+    : currentPlan.pending.some(card => card.key === current.key) ? (currentPlan.nextAt
+      ? `${Math.max(1, Math.ceil((currentPlan.nextAt - tick) / 1000))} 秒后可再回想` : "先复习本科其他卡片")
+    : "这张卡暂未安排复习";
   contentRef.current = current?.content_hash;
   useLayoutEffect(() => {
     setRecallPhase("hidden");
@@ -401,7 +418,7 @@ export default function App() {
       const previousEvent = !did ? await (await database()).get("events", operation) : undefined;
       await refresh();
       if (previousEvent?.key === current.key && previousEvent.rating === value) return true;
-      if (!did) report("这张卡还在复习间隔中，请稍后再确认");
+      if (!did) report("这张卡暂未轮到，请先复习本科其他待过卡片");
       return did;
     } catch {
       report("记录保存失败，请检查本机存储后重试");
@@ -428,7 +445,9 @@ export default function App() {
       if (recallPhase === "remembered" && !await saveRecall(3)) return;
       if (selectedRef.current !== key || contentRef.current !== hash) return;
       const data = await snapshot();
-      const next = pickNext(data.items, data.reviews, current.subject, current.namespace, key);
+      const round = data.rounds.find(r => studyRoundKey(r) === studyRoundKey(current));
+      const plan = studyPlan(data.items, data.reviews, current.namespace, current.subject, round);
+      const next = pickNext(plan, key);
       const wasPlaying = player.playing;
       if (wasPlaying) player.toggle();
       if (next) {
@@ -437,8 +456,8 @@ export default function App() {
       } else {
         chooseReviewSubject(current.subject);
         go("review");
-        report(data.reviews.some(r => r.key.startsWith(current.namespace + "::" + current.subject + "::") && r.practice?.remaining)
-          ? "待巩固卡片稍后再次出现，可先听读其他内容" : "本科目本轮已完成，明天继续回想");
+        report(plan.pending.length
+          ? "待复现卡片稍后可继续，当前可先自由听读" : `本科本轮已过 ${plan.progress.passes} 遍`);
       }
     } catch {
       report("下一张加载失败，记录已保留，请重试");
@@ -502,11 +521,11 @@ export default function App() {
       await putSetting("backup-at", new Date().toISOString());
       report("备份已导出，请保存到“文件”或 iCloud Drive");
     });
-  const row = (k: Knowledge) => {
+  const row = (k: Knowledge, mode = false) => {
     const r = reviewMap.get(k.key),
       isDue = due(k, r);
     return (
-      <button className="knowledge-row" key={k.key} onClick={() => open(k)}>
+      <button className="knowledge-row" key={k.key} onClick={() => open(k, mode)}>
         <span className="row-icon">
           <BookOpen size={19} />
         </span>
@@ -518,7 +537,7 @@ export default function App() {
               ? r.revision !== k.learning_revision
                 ? "内容已变更 · 需要重新学习"
                 : r.practice?.remaining
-                  ? `待巩固 · 还需记对 ${r.practice.remaining} 次${Date.parse(r.practice.ready_at) > tick ? ` · ${Math.ceil((Date.parse(r.practice.ready_at) - tick) / 1000)}秒后` : ""}`
+                  ? r.practice.remaining === 2 ? "第一遍 · 待复现" : "已过 1 遍 · 待第二遍"
                   : isDue
                   ? "已到复习时间"
                   : `下次 ${dateText(reviewDue(r))}`
@@ -942,7 +961,7 @@ export default function App() {
                                   </button>
                                 </div>
                               </div>
-                              {list.map(row)}
+                              {list.map(k => row(k))}
                             </div>
                           );
                         })}
@@ -959,22 +978,18 @@ export default function App() {
             )}
             {page === "review" && (
               <>
-                {lastItem && <button className="secondary" onClick={() => open(lastItem, true)}>继续上次 · {lastItem.title}</button>}
+                {lastItem && reviewPlans.some(({ plan }) => plan.eligible.has(lastItem.key)) && (
+                  <button className="secondary" onClick={() => open(lastItem, true)}>继续上次 · {lastItem.title}</button>
+                )}
                 <div className="page-heading">
                   <div>
                     <h1>听一听，也回想一下。</h1>
                     <p className="subtitle">
-                      同科随机 · 答错后两次记对 · 复习间隔最长 5 天
+                      同科随机 · 先过完第一遍，再复现错卡
                     </p>
                   </div>
                   <div className="count-label">
-                    {
-                      queue.filter(
-                        (k) =>
-                          reviewSubject === "all" ||
-                          k.subject === reviewSubject,
-                      ).length
-                    }
+                    {reviewPlans.reduce((sum, { plan }) => sum + plan.pending.length, 0)}
                     <small>待复习</small>
                   </div>
                 </div>
@@ -995,46 +1010,43 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+                {reviewPlans.filter(({ plan }) => plan.progress.total > 0).map(({ subject, plan: { progress } }) => (
+                  <p className="help" key={subject.id}>
+                    <strong>{subject.name} · 已过 {progress.passes} 遍</strong>
+                    {` · 第一遍 ${progress.firstDone}/${progress.total}`}
+                    {progress.secondDue > 0 && ` · 第二遍 ${progress.secondDone}/${progress.secondDue}`}
+                  </p>
+                ))}
                 {(() => {
-                  const list = queue.filter(
-                    (k) =>
-                      reviewSubject === "all" || k.subject === reviewSubject,
-                  );
+                  const list = reviewPlans.flatMap(({ plan }) => plan.pending);
+                  const nextPlan = reviewPlans.find(({ plan }) => plan.preferred.length);
+                  const nextAt = Math.min(...reviewPlans.map(({ plan }) => plan.nextAt ?? Infinity));
                   return list.length ? (
                     <>
                       <button
                         className="primary large"
-                        disabled={!list.some(k => readyToStudy(k, reviewMap.get(k.key), new Date(tick)))}
+                        disabled={!nextPlan}
                         onClick={() => {
-                          const first = list.find(k => readyToStudy(k, reviewMap.get(k.key)));
-                          if (!first) return;
-                          const chosen = reviewSubject === "all" ? first.subject : reviewSubject;
-                          chooseReviewSubject(chosen);
-                          const next = pickNext(visible, reviews, chosen, namespace);
-                          if (next) open(next, true);
+                          const next = nextPlan && pickNext(nextPlan.plan);
+                          if (next) {
+                            chooseReviewSubject(next.subject);
+                            open(next, true);
+                          }
                         }}
                       >
                         随机开始 <ArrowUpRight size={18} />
                       </button>
-                      <p className="help">答错卡片至少间隔 45 秒；如果还没到时间，可以先听读其他卡片。</p>
+                      <p className="help">{!nextPlan && Number.isFinite(nextAt)
+                        ? `同科可用卡片较少，约 ${Math.max(1, Math.ceil((nextAt - tick) / 1000))} 秒后可以继续。`
+                        : "答错后尽量隔 2–3 张同科卡片复现。第一次复现后，这张卡会等本科第一遍完成。"}</p>
                       <div className="panel review-list">
-                        {list.map((k) => (
-                          <div
-                            key={k.key}
-                            onClick={() => {
-                              setSelected(k.key);
-                              setReviewMode(true);
-                            }}
-                          >
-                            {row(k)}
-                          </div>
-                        ))}
+                        {list.map(k => row(k, true))}
                       </div>
                     </>
                   ) : (
                     <div className="empty">
                       <CheckCircle2 />
-                      这一组今日已完成
+                      当前没有待复习卡片
                       <p>也可以从首页的科目目录继续自由听读。</p>
                     </div>
                   );
@@ -1065,6 +1077,7 @@ export default function App() {
                           : "已学内容派生资料"}
                       </span>
                       <span>修订 {current.learning_revision}</span>
+                      {(recordedPractice || currentRoundEntry) && <span>本轮已过 {recordedPractice?.second_pass ? 2 : !recordedPractice || recordedPractice.remaining === 2 ? 0 : 1} 遍</span>}
                       <span>
                         累计收听{" "}
                         {listeningTime(
@@ -1413,10 +1426,8 @@ export default function App() {
           <RecallActions
             phase={recallPhase}
             busy={rating}
-            cooldown={practice?.remaining
-              ? Math.max(0, Math.ceil((Date.parse(practice.ready_at) - tick) / 1000))
-              : 0}
-            remaining={practice?.remaining ?? 0}
+            blocked={!recallReady}
+            hint={recallHint}
             onRemember={() => setRecallPhase("remembered")}
             onForget={() => void forget()}
             onNext={() => void nextCard()}

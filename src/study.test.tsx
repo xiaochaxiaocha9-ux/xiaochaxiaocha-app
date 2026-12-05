@@ -4,9 +4,9 @@ import { createEmptyCard } from "ts-fsrs";
 import { MaskedMarkdown } from "./MaskedMarkdown";
 import { RecallActions } from "./RecallActions";
 import { rate, schedule } from "./review";
-import { advancePractice, pickNext, RECALL_GAP_MS } from "./study";
-import { due, keyOf, localDay, reviewDue, type Knowledge, type Review } from "./domain";
-import { database } from "./db";
+import { advancePractice, pickNext, studyPlan } from "./study";
+import { due, keyOf, reviewDue, type Knowledge, type Review } from "./domain";
+import { commitContent, database, snapshot } from "./db";
 import { exportBackup, restoreBackup } from "./backup";
 const now = new Date("2026-11-18T08:00:00Z");
 const later = (seconds: number) => new Date(now.getTime() + seconds * 1000);
@@ -16,37 +16,46 @@ const card = (id: string, subject: Knowledge["subject"] = "politics", namespace 
   learning_revision: 1, status: "active", order: 1, namespace, key: keyOf(namespace, { subject, knowledge_id: id }), reading: "定义：{{答案}}",
 });
 beforeEach(async () => { const db = await database(); for (const name of db.objectStoreNames) await db.clear(name); });
-describe("same-day recall and FSRS", () => {
-  it("requires two later correct confirmations after a miss, without inflating progress on reveal", async () => {
+const planAt = async (seconds: number, subject: Knowledge["subject"] = "politics", namespace = "demo") => {
+  const { items, reviews, rounds } = await snapshot();
+  return studyPlan(items, reviews, namespace, subject, rounds.find(round => round.subject === subject && round.namespace === namespace), later(seconds));
+};
+describe("subject passes and FSRS", () => {
+  it("uses a time fallback for a subject containing only one card", async () => {
     const k = card("A"), db = await database();
+    await commitContent(k.namespace, [k]);
     await rate(k, 1, "miss", now);
     let r = (await db.get("reviews", k.key))!;
     expect(r.practice?.remaining).toBe(2);
     expect(due(k, r, now)).toBe(true);
-    expect(pickNext([k], [r], k.subject, k.namespace, k.key, later(44))).toBeUndefined();
+    expect(pickNext(await planAt(44))).toBeUndefined();
     expect(await rate(k, 3, "too-early", later(44))).toBe(false);
     await rate(k, 3, "first", later(45));
     r = (await db.get("reviews", k.key))!;
     expect(r.practice?.remaining).toBe(1);
-    expect(pickNext([k], [r], k.subject, k.namespace, k.key, later(89))).toBeUndefined();
+    expect((await planAt(45)).progress.passes).toBe(1);
+    expect(pickNext(await planAt(89))).toBeUndefined();
     await rate(k, 3, "second", later(90));
     r = (await db.get("reviews", k.key))!;
     expect(r.practice?.remaining).toBe(0);
+    expect((await planAt(90)).progress.passes).toBe(2);
     expect(due(k, r, later(91))).toBe(false);
     expect(r.card.due.getTime()).toBeGreaterThanOrEqual(later(90).getTime() + 86400000);
     expect(await db.getAll("events")).toHaveLength(3);
   });
-  it("a corrected mistake or another miss resets two confirmations", () => {
-    const wrong = advancePractice(undefined, 1, now);
-    const first = advancePractice(wrong, 3, later(45));
-    expect(advancePractice(first, 1, later(90)).remaining).toBe(2);
+  it("moves to the second pass after the first reappearance and stays there on a later miss", () => {
+    const wrong = advancePractice(undefined, 1, "batch", now);
+    const first = advancePractice(wrong, 1, "batch", later(45));
+    expect(first.remaining).toBe(1);
+    expect(advancePractice(first, 1, "batch", later(90)).remaining).toBe(1);
+    expect(advancePractice(first, 3, "batch", later(90))).toMatchObject({ remaining: 0, second_pass: true });
   });
   it("unfinished cards survive midnight, completed cards return by their due date", () => {
     const k = card("A");
-    const practice = advancePractice(undefined, 1, now);
+    const practice = advancePractice(undefined, 1, "batch", now);
     const r: Review = { ...schedule(undefined, k, 1, now), practice };
     expect(due(k, r, later(86400))).toBe(true);
-    expect(advancePractice(practice, 3, later(86400)).remaining).toBe(1);
+    expect(advancePractice(practice, 3, "batch", later(86400)).remaining).toBe(1);
   });
   it("caps mature schedules at five days and makes old multiweek dates eligible without deleting evidence", () => {
     const k = card("A");
@@ -57,14 +66,64 @@ describe("same-day recall and FSRS", () => {
     const next = schedule(r, k, 3, later(5 * 86400));
     expect(next.card.scheduled_days).toBeLessThanOrEqual(5);
   });
-  it("randomizes within subject and repository, prefers ready misses, excludes completed and archived cards", () => {
+  it("randomizes within subject and repository and leaves out archived cards", () => {
     const a = card("A"), b = card("B"), c = card("C");
     const list = [a, b, c, card("ENV", "environment"), card("other", "politics", "private"), { ...card("archived"), status: "archived" as const }];
-    expect(pickNext(list, [], "politics", "demo", a.key, now, () => 0)?.key).toBe(b.key);
-    expect(pickNext(list, [], "politics", "demo", a.key, now, () => .99)?.key).toBe(c.key);
-    const r = { ...schedule(undefined, b, 1, now), practice: advancePractice(undefined, 1, now) };
-    expect(pickNext(list, [r], "politics", "demo", a.key, later(RECALL_GAP_MS / 1000), () => .99)?.key).toBe(b.key);
-    expect(pickNext([b], [{ ...r, practice: { ...r.practice, day: localDay(now), remaining: 0 } }], "politics", "demo", undefined, now)).toBeUndefined();
+    const plan = studyPlan(list, [], "demo", "politics", undefined, now);
+    expect(plan.pending).toEqual([a, b, c]);
+    expect(pickNext(plan, a.key, () => 0)?.key).toBe(b.key);
+    expect(pickNext(plan, a.key, () => .99)?.key).toBe(c.key);
+  });
+  it("spaces a failed card by two other cards, parks it, and resumes each subject independently", async () => {
+    const [a, b, c, d, e] = ["A", "B", "C", "D", "E"].map(id => card(id));
+    const env = card("ENV", "environment");
+    await commitContent("demo", [a, b, c, d, e, env]);
+    expect(await rate(a, 1, "a-fail", now)).toBe(true);
+    expect(await rate(env, 3, "env-pass", later(4))).toBe(true);
+    expect(await rate(b, 3, "b-pass", later(8))).toBe(true);
+    expect(await rate(a, 3, "too-soon", later(50))).toBe(false);
+    expect(await rate(c, 3, "c-pass", later(51))).toBe(true);
+    expect(pickNext(await planAt(51))?.key).toBe(a.key);
+    expect(await rate(a, 1, "a-reappear", later(52))).toBe(true);
+    expect((await planAt(52)).progress).toMatchObject({ firstDone: 3, secondDue: 1, secondDone: 0, passes: 0 });
+    expect((await planAt(52, "environment")).progress).toMatchObject({ passes: 1, firstDone: 1 });
+    expect(await rate(d, 3, "d-pass", later(55))).toBe(true);
+    expect(await rate(a, 3, "still-first-pass", later(101))).toBe(false);
+    expect(await rate(e, 3, "e-pass", later(102))).toBe(true);
+    const passTwo = await planAt(102);
+    expect(passTwo.progress).toMatchObject({ firstDone: 5, passes: 1 });
+    expect(pickNext(passTwo)?.key).toBe(a.key);
+    expect(await rate(a, 3, "a-pass-two", later(103))).toBe(true);
+    expect((await planAt(103)).progress).toMatchObject({ secondDone: 1, passes: 2 });
+  });
+  it("does not start a legacy second-pass card ahead of unseen cards", () => {
+    const a = card("A"), b = card("B");
+    const legacy: Review = { ...schedule(undefined, a, 3, now), practice: {
+      day: "2026-11-18", remaining: 1, ready_at: now.toISOString(),
+    } };
+    const plan = studyPlan([a, b], [legacy], "demo", "politics", undefined, later(60));
+    expect(plan.eligible.has(a.key)).toBe(false);
+    expect(pickNext(plan)?.key).toBe(b.key);
+    expect(plan.progress.firstDone).toBe(1);
+  });
+  it("restores the round position and keeps a completed card parked across midnight", async () => {
+    const [a, b, c, d] = ["A", "B", "C", "D"].map(id => card(id));
+    await commitContent("demo", [a, b, c, d]);
+    await rate(a, 1, "a-miss", now);
+    await rate(b, 3, "b-correct", later(5));
+    await rate(c, 3, "c-correct", later(10));
+    await rate(a, 3, "a-first-pass", later(12));
+    const backup = JSON.parse(JSON.stringify(await exportBackup()));
+    const db = await database();
+    await db.clear("settings");
+    await db.clear("reviews");
+    await restoreBackup(backup);
+    const recovered = await planAt(86420);
+    expect(recovered.progress).toMatchObject({ passes: 0, firstDone: 3, secondDue: 1 });
+    expect(recovered.eligible.has(a.key)).toBe(false);
+    expect(pickNext(recovered)?.key).toBe(d.key);
+    backup.study_rounds[0].recent = [card("OTHER", "environment").key];
+    await expect(restoreBackup(backup)).rejects.toThrow("复习遍数");
   });
   it("backs up and restores pending reinforcement, and rejects malformed progress before writing", async () => {
     const k = card("A"), db = await database();
@@ -113,7 +172,7 @@ describe("opt-in recall rendering", () => {
     expect(html).not.toContain("<script>");
   });
   it.each([ ["hidden", ["不记得", "记得"]], ["remembered", ["记错了", "下一张"]], ["forgotten", ["下一张"]] ] as const)("%s has only the intended action buttons", (phase, labels) => {
-    const html = renderToStaticMarkup(<RecallActions phase={phase} busy={false} remaining={0} cooldown={0} onRemember={() => {}} onForget={() => {}} onNext={() => {}} />);
+    const html = renderToStaticMarkup(<RecallActions phase={phase} busy={false} blocked={false} hint="先回想，再揭示" onRemember={() => {}} onForget={() => {}} onNext={() => {}} />);
     expect(html.match(/<button/g)).toHaveLength(labels.length);
     labels.forEach(label => expect(html).toContain(label));
   });

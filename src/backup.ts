@@ -7,6 +7,7 @@ import {
   type Position,
 } from "./domain";
 import { reviveCard } from "./review";
+import { studyRoundKey, studyRoundRange, validStudyRound, type StudyRound } from "./study";
 import {
   listeningSessions,
   listeningKey,
@@ -22,6 +23,7 @@ interface Backup {
   events: ReviewEvent[];
   positions: Position[];
   listening?: ListeningSession[];
+  study_rounds?: StudyRound[];
 }
 function validCard(c: Review["card"]) {
   return (
@@ -47,15 +49,20 @@ function validCard(c: Review["card"]) {
 }
 export async function exportBackup() {
   const db = await database();
+  const tx = db.transaction(["knowledge", "reviews", "events", "positions", "settings"]);
+  const [knowledge, reviews, events, positions, rounds] = await Promise.all([
+    tx.objectStore("knowledge").getAll(), tx.objectStore("reviews").getAll(),
+    tx.objectStore("events").getAll(), tx.objectStore("positions").getAll(),
+    tx.objectStore("settings").getAll(studyRoundRange()),
+  ]);
+  await tx.done;
   return {
     schema_version: 1,
     kind: "suishenting-backup",
     exported_at: new Date().toISOString(),
-    knowledge: await db.getAll("knowledge"),
-    reviews: await db.getAll("reviews"),
-    events: await db.getAll("events"),
-    positions: await db.getAll("positions"),
+    knowledge, reviews, events, positions,
     listening: await listeningSessions(),
+    study_rounds: rounds as StudyRound[],
   } satisfies Backup;
 }
 export async function restoreBackup(input: unknown) {
@@ -96,7 +103,9 @@ export async function restoreBackup(input: unknown) {
       r.revision < 1 ||
       (r.practice !== undefined && (!r.practice ||
         !/^\d{4}-\d{2}-\d{2}$/.test(r.practice.day) ||
-        ![0, 1, 2].includes(r.practice.remaining) || !time(r.practice.ready_at)))
+        ![0, 1, 2].includes(r.practice.remaining) || !time(r.practice.ready_at) ||
+        (r.practice.round !== undefined && (typeof r.practice.round !== "string" || !r.practice.round || r.practice.round.length > 128)) ||
+        (r.practice.second_pass !== undefined && (r.practice.second_pass !== true || r.practice.remaining !== 0 || !r.practice.round))))
     )
       throw Error("备份复习记录无效");
   for (const e of b.events)
@@ -125,6 +134,9 @@ export async function restoreBackup(input: unknown) {
     listening.some((s) => !validListening(s))
   )
     throw Error("备份收听时长无效");
+  const rounds = b.study_rounds === undefined ? [] : b.study_rounds;
+  if (!Array.isArray(rounds) || rounds.length > 100000 || rounds.some(round => !validStudyRound(round)) ||
+    new Set(rounds.map(studyRoundKey)).size !== rounds.length) throw Error("备份复习遍数无效");
   const db = await database(),
     tx = db.transaction(
       ["knowledge", "reviews", "events", "positions", "settings"],
@@ -157,6 +169,12 @@ export async function restoreBackup(input: unknown) {
     }
     if (!previous || session.seconds > previous.seconds)
       await tx.objectStore("settings").put(session, listeningKey(session));
+  }
+  for (const round of rounds) {
+    const key = studyRoundKey(round);
+    const previous = (await tx.objectStore("settings").get(key)) as StudyRound | undefined;
+    if (!previous || Date.parse(round.updated_at) > Date.parse(previous.updated_at))
+      await tx.objectStore("settings").put(round, key);
   }
   await tx.done;
 }

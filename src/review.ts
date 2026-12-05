@@ -1,7 +1,7 @@
 import { createEmptyCard, fsrs, Rating, type Card } from "ts-fsrs";
 import { database } from "./db";
 import { MAX_REVIEW_DAYS, type Knowledge, type Review } from "./domain";
-import { advancePractice } from "./study";
+import { advancePractice, studyPlan, studyRoundKey, trackRecent, type StudyRound } from "./study";
 const scheduler = fsrs({ request_retention: 0.95, maximum_interval: MAX_REVIEW_DAYS, enable_fuzz: false });
 export const reviveCard = (c: Card): Card => ({
   ...c,
@@ -41,7 +41,7 @@ export async function rate(
   now = new Date(),
 ) {
   const db = await database(),
-    tx = db.transaction(["reviews", "events"], "readwrite");
+    tx = db.transaction(["knowledge", "reviews", "events", "settings"], "readwrite");
   if (await tx.objectStore("events").get(operationId)) {
     await tx.done;
     return false;
@@ -51,13 +51,30 @@ export async function rate(
     await tx.done;
     return false;
   }
-  if (previous?.revision === k.learning_revision && previous.practice?.remaining &&
-    Date.parse(previous.practice.ready_at) > now.getTime()) {
+  const scope = `${k.namespace}::${k.subject}::`;
+  const range = IDBKeyRange.bound(scope, scope + "\uffff");
+  const storageKey = studyRoundKey(k);
+  const [items, reviews, stored] = await Promise.all([
+    tx.objectStore("knowledge").getAll(range), tx.objectStore("reviews").getAll(range),
+    tx.objectStore("settings").get(storageKey),
+  ]);
+  const round = stored as StudyRound | undefined;
+  const current = items.find(item => item.key === k.key);
+  if (current && (current.learning_revision !== k.learning_revision || current.status !== "active")) {
     await tx.done;
     return false;
   }
+  if (!current) items.push(k);
+  const plan = studyPlan(items, reviews, k.namespace, k.subject, round, now);
+  if (!plan.eligible.has(k.key)) {
+    await tx.done;
+    return false;
+  }
+  const batch = plan.continuing ? round! : undefined;
+  const roundId = batch?.id ?? operationId;
+  const priorPractice = plan.states.find(({ card }) => card.key === k.key)?.practice;
   const next = schedule(previous, k, rating, now);
-  next.practice = advancePractice(previous?.revision === k.learning_revision ? previous.practice : undefined, rating, now);
+  next.practice = advancePractice(priorPractice, rating, roundId, now);
   // Same-day reinforcement and long-term scheduling have distinct responsibilities.
   next.card.due = next.practice.remaining
     ? new Date(next.practice.ready_at)
@@ -65,6 +82,13 @@ export async function rate(
       Math.max(now.getTime() + 86400000, next.card.due.getTime())));
   next.card.scheduled_days = Math.floor((next.card.due.getTime() - now.getTime()) / 86400000);
   await tx.objectStore("reviews").put(next);
+  const keys = plan.states.map(({ card }) => card.key);
+  await tx.objectStore("settings").put({
+    id: roundId, namespace: k.namespace, subject: k.subject,
+    keys,
+    recent: trackRecent(k.key, batch?.recent ?? [], keys),
+    updated_at: now.toISOString(),
+  } satisfies StudyRound, storageKey);
   await tx
     .objectStore("events")
     .put({
