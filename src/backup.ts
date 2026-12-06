@@ -183,8 +183,36 @@ export async function restoreBackup(input: unknown, progressOnly = false) {
   for (const round of rounds) {
     const key = studyRoundKey(round);
     const previous = (await tx.objectStore("settings").get(key)) as StudyRound | undefined;
-    if (!previous || (progressOnly ? newer(round, previous) : Date.parse(round.updated_at) > Date.parse(previous.updated_at)))
-      await tx.objectStore("settings").put(round, key);
+    const incomingWins = !previous || (progressOnly
+      ? newer(round, previous) : Date.parse(round.updated_at) > Date.parse(previous.updated_at));
+    const winner = incomingWins ? round : previous!;
+    const loser = incomingWins ? previous : round;
+    if (progressOnly && loser && winner.id !== loser.id) {
+      // Independently started rounds are not additive, but pending retries on
+      // the other device must survive. Only migrate the actual competing round,
+      // not stale practice from older, unrelated rounds.
+      const reviews = tx.objectStore("reviews");
+      const prefix = `${winner.namespace}::${winner.subject}::`;
+      const knownKeys = new Set(winner.keys);
+      const extraKeys: string[] = [];
+      for (const review of await reviews.getAll(IDBKeyRange.bound(prefix, prefix + "\uffff"))) {
+        if (review.practice?.round !== loser.id || !review.practice.remaining) continue;
+        if (!knownKeys.has(review.key)) {
+          knownKeys.add(review.key);
+          extraKeys.push(review.key);
+        }
+        await reviews.put({...review, practice: {...review.practice, round: winner.id}});
+      }
+      const merged = {...winner, keys: [...winner.keys, ...extraKeys]};
+      if (!validStudyRound(merged)) {
+        tx.abort();
+        await tx.done.catch(() => {});
+        throw Error("复习遍数合并超过上限；本机记录保持原样");
+      }
+      await tx.objectStore("settings").put(merged, key);
+    } else if (incomingWins) {
+      await tx.objectStore("settings").put(winner, key);
+    }
   }
   await tx.done;
 }

@@ -100,6 +100,31 @@ describe("private progress sync",()=>{
     expect(await ids()).toEqual(["new","old"]);
     expect(cloud.data()!.reviews).toEqual([JSON.parse(JSON.stringify(rev(next)))]);
   });
+  it.each([false, true])("preserves pending practice from two distinct offline rounds (reverse=%s)", async reverse => {
+    const a = event("phone", "2026-12-06T10:00:00Z");
+    const b = event("pc", "2026-12-06T11:00:00Z");
+    const round = (e: ReviewEvent): StudyRound => ({
+      id: e.id, namespace: ns, subject, keys: [e.key], recent: [e.key], updated_at: e.at,
+    });
+    const review = (e: ReviewEvent) => ({...rev(e), practice: {
+      day: "2026-12-06", remaining: 2 as const, ready_at: e.at, round: e.id,
+    }});
+    const [first, second] = reverse ? [b,a] : [a,b];
+    const cloud = mockCloud(pack([first],{reviews:[review(first)],study_rounds:[round(first)]}));
+    const db = await database();
+    await db.put("events",second);
+    await db.put("reviews",review(second));
+    await db.put("settings",round(second),studyRoundKey(round(second)));
+    await sync();
+    expect(await ids()).toEqual(["pc","phone"]);
+    expect((await db.getAll("reviews")).map(r=>[r.practice?.round,r.practice?.remaining]))
+      .toEqual([["pc",2],["pc",2]]);
+    const merged = await db.get("settings",studyRoundKey(round(b))) as StudyRound;
+    expect(merged.id).toBe("pc");
+    expect(merged.keys).toEqual([b.key,a.key]);
+    await sync();
+    expect(cloud.writes()).toBe(1);
+  });
   it("keeps local data and does not write to an unapproved or public repo",async()=>{
     const cloud=mockCloud(undefined,{...repo,private:false,visibility:"public"});
     await seed(event("local"));
