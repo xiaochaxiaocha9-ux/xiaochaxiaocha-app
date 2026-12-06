@@ -12,7 +12,44 @@ interface Node {
   children?: Node[];
   data?: { hName: string; hProperties: { className: string } };
 }
-/** Opt-in inline {{...}} groups. Never parse code, URLs, raw HTML or math source. */
+// A formula may be an mdast math block or the only inlineMath in its paragraph.
+function isFormulaBlock(node: Node): boolean {
+  return node.type === "math" ||
+    (node.type === "paragraph" && node.children?.length === 1 &&
+      node.children[0].type === "inlineMath");
+}
+function blockMarker(node: Node): "{{" | "}}" | undefined {
+  if (node.type !== "paragraph" || node.children?.length !== 1 ||
+      node.children[0].type !== "text") return;
+  const value = node.children[0].value?.trim();
+  return value === "{{" || value === "}}" ? value : undefined;
+}
+/** Only an explicit standalone marker + exactly one formula + standalone closer.
+ * Malformed/nested groups stay visible; no automatic hiding of unmarked formulas.
+ */
+function maskFormulaBlocks(tree: Node) {
+  if (tree.type !== "root" || !tree.children) return;
+  const input = tree.children;
+  const result: Node[] = [];
+  for (let i = 0; i < input.length;) {
+    if (blockMarker(input[i]) !== "{{") { result.push(input[i++]); continue; }
+    let depth = 1;
+    let end = i + 1;
+    for (; end < input.length; end++) {
+      const marker = blockMarker(input[end]);
+      if (marker === "{{") depth++;
+      else if (marker === "}}" && --depth === 0) break;
+    }
+    if (depth !== 0) { result.push(...input.slice(i)); break; }
+    if (end === i + 2 && isFormulaBlock(input[i + 1])) {
+      result.push({ type: "recallBlock", children: [input[i + 1]],
+        data: { hName: "div", hProperties: { className: "recall-block" } } });
+    } else result.push(...input.slice(i, end + 1));
+    i = end + 1;
+  }
+  tree.children = result;
+}
+/** Opt-in inline and explicit formula groups. Never parse code, URLs, raw HTML or math source. */
 export function remarkRecall() {
   return (tree: Node) => {
     const visit = (node: Node) => {
@@ -41,6 +78,7 @@ export function remarkRecall() {
       if (!invalid && !group) node.children = result;
     };
     visit(tree);
+    maskFormulaBlocks(tree);
   };
 }
 function CachedFigure({ namespace, image, alt }: {
@@ -86,6 +124,9 @@ export const MaskedMarkdown = memo(function MaskedMarkdown({
         span: ({ node: _node, children, className, ...props }) => className === "recall-mask" && !revealed
           ? <span className="recall-mask concealed" aria-label="背诵内容已遮住"><span aria-hidden="true">{children}</span></span>
           : <span {...props} className={className}>{children}</span>,
+        div: ({ node: _node, children, className, ...props }) => className === "recall-block" && !revealed
+          ? <div className="recall-block concealed" role="group" aria-label="公式已遮住"><div aria-hidden="true">{children}</div></div>
+          : <div {...props} className={className}>{children}</div>,
         a: ({ children, href }) => /^https?:\/\//.test(href || "")
           ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
       }}>{content}</Markdown>

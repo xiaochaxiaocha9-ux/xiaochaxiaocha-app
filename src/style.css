@@ -336,6 +336,10 @@ main { min-width: 0; }
 [data-theme="dark"] .recall-mask { background-image: linear-gradient(transparent 70%, #f5e6a859 70%); }
 [data-theme="dark"] .recall-mask.concealed { background: linear-gradient(90deg, #f5e6a873, #d8a5b85c); }
 .recall-mask.concealed > span { visibility: hidden; }
+.recall-block { margin: 12px 0 18px; }
+.recall-block.concealed { border-radius: 12px; background: linear-gradient(90deg, #b0878499, #c9a3a05c); user-select: none; -webkit-user-select: none; }
+.recall-block.concealed > div { visibility: hidden; }
+[data-theme="dark"] .recall-block.concealed { background: linear-gradient(90deg, #f5e6a873, #d8a5b85c); }
 .card-figure { display: block; max-width: 100%; height: auto; margin: 12px auto; }
 .card-figure-placeholder { color: var(--ink-soft); font-size: 0.9em; }
 @keyframes underline-draw { from { background-size: 0 100%; } }
