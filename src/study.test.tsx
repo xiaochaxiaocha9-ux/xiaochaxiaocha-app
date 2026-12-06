@@ -162,6 +162,34 @@ describe("opt-in recall rendering", () => {
     expect(html.match(/recall-mask concealed/g)).toHaveLength(3);
     expect(html).toContain("<table>");
   });
+  it("conceals explicitly marked display formulas and preserves KaTeX on reveal", () => {
+    for (const formula of ["$x^2=4$", "$\nx^2=4\n$"]) {
+      const content = "公式：\n\n{{\n\n" + formula + "\n\n}}\n\n后续线索";
+      const html = render(content);
+      expect(html).toContain('class="recall-block concealed"');
+      expect(html).toContain('aria-label="公式已遮住"');
+      expect(html).toContain('aria-hidden="true"');
+      expect(html).toContain('class="katex"');
+      expect(html).toContain("后续线索");
+      const revealed = render(content, true);
+      expect(revealed).toContain('class="recall-block"');
+      expect(revealed).not.toContain("recall-block concealed");
+      expect(revealed).toContain('class="katex"');
+    }
+  });
+  it("does not conceal unmarked, nested or malformed formula blocks", () => {
+    for (const content of [
+      "$x^2$", "{{\n\n$x^2$", "{{\n\n普通段落\n\n}}",
+      "{{\n\n{{\n\n$x^2$\n\n}}\n\n}}",
+      "{{\n\n$x^2$\n\n普通段落\n\n}}",
+      "```\n{{\n\n$x^2$\n\n}}\n```",
+    ]) expect(render(content)).not.toContain("recall-block concealed");
+  });
+  it("can conceal multiple separately annotated formula blocks", () => {
+    const html = render("{{\n\n$x^2$\n\n}}\n\n线索\n\n{{\n\n$y^2$\n\n}}");
+    expect(html.match(/recall-block concealed/g)).toHaveLength(2);
+    expect(html).toContain("线索");
+  });
   it("leaves unmarked content and invalid/nested/cross-paragraph markers visible", () => {
     for (const text of ["A：定义", "A：{{未闭合", "A：{{嵌套{{内容}}}}", "A：{{甲\n\n乙}}"])
       expect(render(text)).not.toContain("concealed");
