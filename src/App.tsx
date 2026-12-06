@@ -54,6 +54,8 @@ import {
 } from "./github";
 import { downloadAudioLibrary } from "./audio-download";
 import { exportBackup, restoreBackup } from "./backup";
+import { ReviewProgressPanel, useReviewProgress } from "./ReviewProgress";
+import { PROGRESS_DIRTY } from "./progressSync";
 import { usePlayer } from "./player";
 import { PlaybackControls } from "./PlaybackControls";
 import { subjectPlaylist } from "./playback";
@@ -132,6 +134,7 @@ export default function App() {
     setCached(new Set(await db.getAllKeys("audio")));
     await refreshStatistics();
   };
+  const progress = useReviewProgress(namespace, refresh);
   const player = usePlayer(
     config,
     token,
@@ -415,6 +418,7 @@ export default function App() {
     try {
       const operation = attemptId.current || (attemptId.current = crypto.randomUUID());
       const did = await rate(current, value, operation);
+      if (did) window.dispatchEvent(new Event(PROGRESS_DIRTY));
       const previousEvent = !did ? await (await database()).get("events", operation) : undefined;
       await refresh();
       if (previousEvent?.key === current.key && previousEvent.rating === value) return true;
@@ -1285,6 +1289,7 @@ export default function App() {
                     </select>
                   </label>
                 </section>
+                <ReviewProgressPanel progress={progress} namespace={namespace} ownerDefault={config.owner} />
                 <section className="panel settings-panel">
                   <h2>
                     <FileDown size={20} />
@@ -1324,6 +1329,7 @@ export default function App() {
                           if (f.size > 50000000)
                             throw Error("备份超过 50 MB，请检查文件");
                           await restoreBackup(JSON.parse(await f.text()));
+                          window.dispatchEvent(new Event(PROGRESS_DIRTY));
                           await refresh();
                           report("备份已合并恢复，较新的本地记录保留");
                         });

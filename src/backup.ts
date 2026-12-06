@@ -65,7 +65,15 @@ export async function exportBackup() {
     study_rounds: rounds as StudyRound[],
   } satisfies Backup;
 }
-export async function restoreBackup(input: unknown) {
+// Cloud merges must converge even when devices save in the same millisecond.
+function newer<T extends {updated_at: string}>(incoming: T, previous: T) {
+  const delta = Date.parse(incoming.updated_at) - Date.parse(previous.updated_at);
+  const canonical = (value: T) => JSON.stringify(value, (_, part: unknown) =>
+    part && typeof part === "object" && !Array.isArray(part)
+      ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : part);
+  return delta > 0 || (delta === 0 && canonical(incoming) > canonical(previous));
+}
+export async function restoreBackup(input: unknown, progressOnly = false) {
   const b = input as Backup;
   if (
     !b ||
@@ -147,7 +155,9 @@ export async function restoreBackup(input: unknown) {
       await tx.objectStore("knowledge").put(k);
   for (const r of b.reviews) {
     const prev = await tx.objectStore("reviews").get(r.key);
-    if (!prev || Date.parse(r.updated_at) > Date.parse(prev.updated_at))
+    if (!prev || (progressOnly
+      ? r.revision > prev.revision || (r.revision === prev.revision && newer(r, prev))
+      : Date.parse(r.updated_at) > Date.parse(prev.updated_at)))
       await tx.objectStore("reviews").put({ ...r, card: reviveCard(r.card) });
   }
   for (const e of b.events)
@@ -173,7 +183,7 @@ export async function restoreBackup(input: unknown) {
   for (const round of rounds) {
     const key = studyRoundKey(round);
     const previous = (await tx.objectStore("settings").get(key)) as StudyRound | undefined;
-    if (!previous || Date.parse(round.updated_at) > Date.parse(previous.updated_at))
+    if (!previous || (progressOnly ? newer(round, previous) : Date.parse(round.updated_at) > Date.parse(previous.updated_at)))
       await tx.objectStore("settings").put(round, key);
   }
   await tx.done;

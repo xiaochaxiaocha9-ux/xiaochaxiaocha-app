@@ -1,0 +1,129 @@
+import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEmptyCard } from "ts-fsrs";
+import { webcrypto } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { database } from "./db";
+import { syncReviewProgress } from "./progressSync";
+import { studyRoundKey, type StudyRound } from "./study";
+import { subjects, type ReviewEvent } from "./domain";
+
+const ns="alice/cards/manifest.json";
+const subject=subjects[0].id;
+const key=(id:string)=>`${ns}::${subject}::${id}`;
+const b64=(x:unknown)=>gzipSync(JSON.stringify(x)).toString("base64");
+const event=(id:string, at="2026-12-06T11:00:00Z", cardKey=key(id)):ReviewEvent=>
+  ({id,key:cardKey,rating:3, at, revision:1,card:createEmptyCard(new Date(at))});
+const rev=(e:ReviewEvent)=>({key:e.key,card:e.card,revision:e.revision,updated_at:e.at});
+const pack=(events:ReviewEvent[], extra:object={})=>({
+  kind:"suishenting-review-progress",schema_version:1,namespace:ns,
+  reviews:events.map(rev), events, study_rounds:[], ...extra
+});
+type Payload=ReturnType<typeof pack>;
+const repo={private:true,visibility:"private",full_name:"alice/suishenting-progress",default_branch:"main"};
+const json=(o:unknown,status=200)=>Response.json(o,{status});
+const sha=(version:number)=>version.toString(16).padStart(40,"0");
+beforeEach(()=>{
+  vi.stubGlobal("indexedDB",new IDBFactory());
+  vi.stubGlobal("crypto",webcrypto);
+});
+afterEach(()=>vi.unstubAllGlobals());
+function mockCloud(remote?:Payload, config:object=repo, conflict?:Payload) {
+  let version=1, writes=0, path="";
+  const fetcher=vi.fn(async (input:string, options:RequestInit)=>{
+    expect(input).toMatch(/^https:\/\/api\.github\.com\/repos\/alice\/suishenting-progress(?:\/contents\/|$)/);
+    expect(options.redirect).toBe("error");
+    if (!input.includes("/contents/")) return json(config);
+    path=new URL(input).pathname.split("/").at(-1)!;
+    if (options.method==="PUT") {
+      writes++;
+      const body=JSON.parse(options.body as string);
+      expect(body.branch).toBe("main");
+      if (conflict) {remote=conflict; version++; conflict=undefined; return json({},409);}
+      expect(body.sha).toBe(remote ? sha(version) : undefined);
+      remote=JSON.parse(gunzipSync(Buffer.from(body.content,"base64")).toString("utf8"));
+      version++;
+      return json({},201);
+    }
+    expect(input).toContain("?ref=main");
+    return remote ? json({type:"file", path,encoding:"base64",sha:sha(version),content:b64(remote)}) : json({},404);
+  });
+  vi.stubGlobal("fetch",fetcher);
+  return {fetcher, data:()=>remote, writes:()=>writes};
+}
+const sync=()=>syncReviewProgress(ns,"alice","test-token",new AbortController().signal);
+async function seed(e:ReviewEvent) {
+  const db=await database();
+  await db.put("reviews",rev(e));
+  await db.put("events",e);
+}
+const ids=async()=> (await (await database()).getAll("events")).map(e=>e.id).sort();
+describe("private progress sync",()=>{
+  it("uploads old offline reviews, imports them on a second device, and does not upload materials or write again",async()=>{
+    const cloud=mockCloud();
+    await seed(event("phone"));
+    const round:StudyRound={id:"round", namespace:ns,subject,keys:[key("phone")],recent:[],updated_at:"2026-12-06T11:00:00Z"};
+    await (await database()).put("settings",round,studyRoundKey(round));
+    await (await database()).put("settings","private-secret-not-synced","token");
+    await (await database()).put("positions",{key:key("phone"),seconds:53,updated_at:"2026-12-06T11:00:00Z"});
+    await sync();
+    expect(cloud.writes()).toBe(1);
+    expect(cloud.data()?.study_rounds).toEqual([round]);
+    expect(Object.keys(cloud.data()!).sort()).toEqual(["events","kind","namespace","reviews","schema_version","study_rounds"]);
+    expect(JSON.stringify(cloud.data())).not.toContain("private-secret-not-synced");
+    vi.stubGlobal("indexedDB",new IDBFactory());
+    expect(await ids()).toEqual([]);
+    await sync();
+    await sync();
+    expect(await ids()).toEqual(["phone"]);
+    expect(await (await database()).get("settings",studyRoundKey(round))).toEqual(round);
+    expect(cloud.writes()).toBe(1);
+  });
+  it("recovers from a simultaneous update without losing either device’s history",async()=>{
+    const a=event("phone-a");
+    const b=event("pc-b");
+    const c=event("other");
+    const cloud=mockCloud(pack([a]),repo,pack([a,c]));
+    await seed(b);
+    await sync();
+    expect(await ids()).toEqual(["other","pc-b","phone-a"]);
+    expect(cloud.data()!.events.map(e=>e.id)).toEqual(["other","pc-b","phone-a"]);
+    expect(cloud.writes()).toBe(2);
+  });
+  it("retains both rating events but keeps the latest schedule for the same revision",async()=>{
+    const old=event("old","2026-12-06T10:00:00Z",key("same"));
+    const next=event("new","2026-12-06T11:00:00Z",key("same"));
+    const cloud=mockCloud(pack([old]));
+    await seed(next);
+    await sync();
+    expect(await ids()).toEqual(["new","old"]);
+    expect(cloud.data()!.reviews).toEqual([JSON.parse(JSON.stringify(rev(next)))]);
+  });
+  it("keeps local data and does not write to an unapproved or public repo",async()=>{
+    const cloud=mockCloud(undefined,{...repo,private:false,visibility:"public"});
+    await seed(event("local"));
+    await expect(sync()).rejects.toThrow("独立私有仓库");
+    expect(cloud.fetcher).toHaveBeenCalledTimes(1);
+    expect(await ids()).toEqual(["local"]);
+  });
+  it("rejects other-namespace and malformed progress without modifying the local database",async()=>{
+    await seed(event("local"));
+    for (const bad of [pack([event("other",undefined,"some-other-space::"+subject+"::id")]),
+      pack([event("bad")],{reviews:[{...rev(event("bad")),revision:-1}]})]) {
+      const cloud=mockCloud(bad);
+      await expect(sync()).rejects.toThrow();
+      expect(cloud.writes()).toBe(0);
+      expect(await ids()).toEqual(["local"]);
+    }
+  });
+  it("preserves local reviews on a network failure and uploads them on later retry",async()=>{
+    await seed(event("offline"));
+    vi.stubGlobal("fetch",vi.fn().mockRejectedValue(new TypeError("offline")));
+    await expect(sync()).rejects.toThrow();
+    expect(await ids()).toEqual(["offline"]);
+    const cloud=mockCloud();
+    await sync();
+    expect(cloud.data()?.events.map(e=>e.id)).toEqual(["offline"]);
+  });
+});
