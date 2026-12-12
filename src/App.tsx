@@ -3,6 +3,7 @@ import {
   BookOpen,
   Headphones,
   House,
+  Network,
   Settings,
   ArrowUpRight,
   ArrowLeft,
@@ -41,6 +42,7 @@ import {
   reviewDue,
   type Config,
   type Knowledge,
+  type Subject,
   type Review,
 } from "./domain";
 import { seedDemo } from "./demo";
@@ -65,8 +67,9 @@ import {
   listeningTime,
   type ListeningSession,
 } from "./listening";
-const mainPages = ["home", "subject", "read", "player", "review", "settings"] as const;
+const mainPages = ["home", "map", "subject", "read", "player", "review", "settings"] as const;
 type Page = (typeof mainPages)[number] | OptionDistributionRoute;
+const MindMap = lazy(() => import("./MindMap"));
 const MaskedMarkdown = lazy(() => import("./MaskedMarkdown").then(m => ({ default: m.MaskedMarkdown })));
 const dateText = (s: string | Date) =>
   new Date(s).toLocaleString("zh-CN", {
@@ -77,6 +80,8 @@ const dateText = (s: string | Date) =>
   });
 export default function App() {
   const [page, setPage] = useState<Page>("home"),
+    [mapSubject, setMapSubject] = useState<Subject>("environment"),
+    [fromMap, setFromMap] = useState<string>(),
     [subject, setSubject] = useState("politics"),
     [selected, setSelected] = useState<string>(),
     [items, setItems] = useState<Knowledge[]>([]),
@@ -179,6 +184,7 @@ export default function App() {
     window.scrollTo(0, 0);
   };
   const open = (k: Knowledge, mode = false) => {
+    setFromMap(undefined);
     attemptId.current = crypto.randomUUID();
     setRecallPhase("hidden");
     setSelected(k.key);
@@ -569,6 +575,7 @@ export default function App() {
   };
   const nav = [
     { id: "home", name: "首页", icon: House },
+    { id: "map", name: "导图", icon: Network },
     { id: "review", name: "听读复习", icon: Headphones },
     { id: "settings", name: "设置", icon: Settings },
   ] as const;
@@ -632,6 +639,7 @@ export default function App() {
             我的学习空间 <span>/</span>{" "}
             {page === "home"
               ? "概览"
+              : page === "map" ? "知识导图"
               : page === "settings"
                 ? "设置"
                 : page === "review"
@@ -688,7 +696,7 @@ export default function App() {
         ) : (
           <div
             className={
-              "content" +
+              (page === "map" ? "content map-content" : "content") +
               (page === "subject" || page === "read" ? " " + subjectInfo.color : "")
             }
           >
@@ -848,6 +856,15 @@ export default function App() {
             {isOptionDistributionPage(page) && (
               <OptionDistributionPage route={page} onNavigate={go} />
             )}
+            {page === "map" && (
+              <Suspense fallback={<p>正在展开导图…</p>}>
+                <MindMap key={JSON.stringify([namespace,mapSubject])} items={visible}
+                  namespace={namespace} reviews={reviews} subject={mapSubject}
+                  changeSubject={s => { setFromMap(undefined); setMapSubject(s); }}
+                  initial={fromMap}
+                  read={k => { open(k); setFromMap(k.key); }} />
+              </Suspense>
+            )}
             {page === "subject" && (
               <>
                 <button className="back" onClick={() => go("home")}>
@@ -866,6 +883,11 @@ export default function App() {
                     </p>
                   </div>
                 </div>
+                <button className="secondary mm-entry" onClick={() => {
+                  setMapSubject(subjectInfo.id);
+                  setFromMap(undefined);
+                  go("map");
+                }}><Network size={17}/>知识导图<ChevronRight size={16}/></button>
                 <div className="search-box">
                   <Search size={18} />
                   <input
@@ -1062,10 +1084,10 @@ export default function App() {
                 <>
                   <button
                     className="back"
-                    onClick={() => go(reviewMode ? "review" : "subject")}
+                    onClick={() => go(reviewMode ? "review" : fromMap === current.key ? "map" : "subject")}
                   >
                     <ArrowLeft size={17} />
-                    {reviewMode ? "听读复习" : current.module_title}
+                    {reviewMode ? "听读复习" : fromMap === current.key ? "返回导图" : current.module_title}
                   </button>
                   <div className="reading-header">
                     <p className="crumb">
