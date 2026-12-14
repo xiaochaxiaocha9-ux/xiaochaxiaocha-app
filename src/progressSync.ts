@@ -37,7 +37,8 @@ function transport(p: Progress): Progress {
     reviews: p.reviews.map(({key, revision, updated_at, card, practice}) => ({
       key, revision, updated_at, card: cardFields(card),
       ...(practice && {practice: {day: practice.day, remaining: practice.remaining,
-        ready_at: practice.ready_at, round: practice.round, second_pass: practice.second_pass}}),
+        ready_at: practice.ready_at, round: practice.round, second_pass: practice.second_pass,
+        first_pass_misses: practice.first_pass_misses}}),
     })).sort((a,b) => cmp(a.key,b.key)),
     events: p.events.map(({id, key, at, rating, revision, card}) => ({
       id, key, at, rating, revision, card: cardFields(card),

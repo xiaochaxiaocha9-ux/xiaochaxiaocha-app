@@ -1011,7 +1011,7 @@ export default function App() {
                   <div>
                     <h1>听一听，也回想一下。</h1>
                     <p className="subtitle">
-                      同科随机 · 先过完第一遍，再复现错卡
+                      同科随机 · 确认记对才算过一遍
                     </p>
                   </div>
                   <div className="count-label">
@@ -1064,7 +1064,7 @@ export default function App() {
                       </button>
                       <p className="help">{!nextPlan && Number.isFinite(nextAt)
                         ? `同科可用卡片较少，约 ${Math.max(1, Math.ceil((nextAt - tick) / 1000))} 秒后可以继续。`
-                        : "答错后尽量隔 2–3 张同科卡片复现。第一次复现后，这张卡会等本科第一遍完成。"}</p>
+                        : "点「不记得」或「记错了」后，尽量隔 2–3 张同科卡再出。记对后，等本科第一遍完成再进第二遍。"}</p>
                       <div className="panel review-list">
                         {list.map(k => row(k, true))}
                       </div>

@@ -27,9 +27,14 @@ it("uses first pass, not views, a single miss, a different key or an old revisio
   const firstGood={...schedule(undefined,c,3),practice:advancePractice(undefined,3,"a",now)};
   expect(passedOnce(c)).toBe(false);
   expect(passedOnce(c,afterMiss)).toBe(false);
-  expect(passedOnce(c,retry)).toBe(true);
+  expect(passedOnce(c,retry)).toBe(false);
+  const thirdMiss={...schedule(retry,c,1),practice:advancePractice(retry.practice,1,"a",now)};
+  expect(passedOnce(c,thirdMiss)).toBe(false);
+  expect(passedOnce(c,{...schedule(thirdMiss,c,3),practice:advancePractice(thirdMiss.practice,3,"a",now)})).toBe(true);
   expect(passedOnce(c,firstGood)).toBe(true);
-  expect(passedOnce(c,{...schedule(firstGood,c,1),practice:advancePractice(undefined,1,"b",now)})).toBe(true);
+  const laterMiss={...schedule(firstGood,c,1),practice:advancePractice(undefined,1,"b",now)};
+  expect(passedOnce(c,laterMiss)).toBe(true);
+  expect(passedOnce(c,{...schedule(laterMiss,c,1),practice:advancePractice(laterMiss.practice,1,"b",now)})).toBe(true);
   expect(passedOnce({...c,learning_revision:2},retry)).toBe(false);
   expect(passedOnce(make("z"),retry)).toBe(false);
 });

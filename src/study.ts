@@ -35,12 +35,17 @@ export function validStudyRound(input: unknown): input is StudyRound {
 }
 
 export function advancePractice(previous: Practice | undefined, rating: 1 | 3, round: string, now: Date): Practice {
-  const remaining = previous?.remaining === 2 ? 1 : rating === 1 ? (previous?.remaining === 1 ? 1 : 2) : 0;
+  // A miss never counts as completing a pass, even on repeated attempts.
+  const pending = previous?.remaining || 2;
+  const remaining = rating === 1 ? pending : previous?.remaining === 2 ? 1 : 0;
   return {
     day: localDay(now),
     remaining,
     ready_at: new Date(now.getTime() + (remaining ? RECALL_GAP_MS : 0)).toISOString(),
     round,
+    ...(remaining === 2 && previous?.remaining === 2
+      ? { first_pass_misses: (previous.first_pass_misses ?? 1) + 1 }
+      : {}),
     ...(previous?.remaining === 1 && rating === 3 ? { second_pass: true as const } : {}),
   };
 }
@@ -80,7 +85,10 @@ export function studyPlan(items: Knowledge[], reviews: Review[], namespace: stri
   const fallback = fresh.length || spaced.length ? [] : retries.filter(entry => entry.gap > 0 || timeReady(entry));
   const longestGap = Math.max(...fallback.map(entry => entry.gap));
   const availableFallback = fallback.filter(entry => entry.gap === longestGap);
-  const preferred = spaced.length ? spaced : fresh.length ? fresh : availableFallback;
+  // Break a cycle of three missed cards by inserting an unseen card.
+  const insertFresh = fresh.length && recent.length > recallGapCards &&
+    recent.every(key => retries.some(entry => entry.card.key === key));
+  const preferred = spaced.length && !insertFresh ? spaced : fresh.length ? fresh : availableFallback;
   const nextAt = preferred.length || !retries.length ? undefined : Math.min(...retries.map(({ practice }) => Date.parse(practice!.ready_at)));
   const progressEntries = continuing || !roster.length ? states : roster;
   const firstDone = progressEntries.filter(({ practice }) => practice?.remaining === 0 || practice?.remaining === 1).length;

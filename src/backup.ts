@@ -113,6 +113,8 @@ export async function restoreBackup(input: unknown, progressOnly = false) {
         !/^\d{4}-\d{2}-\d{2}$/.test(r.practice.day) ||
         ![0, 1, 2].includes(r.practice.remaining) || !time(r.practice.ready_at) ||
         (r.practice.round !== undefined && (typeof r.practice.round !== "string" || !r.practice.round || r.practice.round.length > 128)) ||
+        (r.practice.first_pass_misses !== undefined && (r.practice.remaining !== 2 ||
+          !Number.isSafeInteger(r.practice.first_pass_misses) || r.practice.first_pass_misses < 1)) ||
         (r.practice.second_pass !== undefined && (r.practice.second_pass !== true || r.practice.remaining !== 0 || !r.practice.round))))
     )
       throw Error("备份复习记录无效");

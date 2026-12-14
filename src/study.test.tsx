@@ -43,12 +43,16 @@ describe("subject passes and FSRS", () => {
     expect(r.card.due.getTime()).toBeGreaterThanOrEqual(later(90).getTime() + 86400000);
     expect(await db.getAll("events")).toHaveLength(3);
   });
-  it("moves to the second pass after the first reappearance and stays there on a later miss", () => {
+  it("advances only on a confirmed Good in either pass", () => {
     const wrong = advancePractice(undefined, 1, "batch", now);
-    const first = advancePractice(wrong, 1, "batch", later(45));
+    const retry = advancePractice(wrong, 1, "batch", later(45));
+    expect(retry).toMatchObject({ remaining: 2, first_pass_misses: 2 });
+    const first = advancePractice(retry, 3, "batch", later(90));
     expect(first.remaining).toBe(1);
-    expect(advancePractice(first, 1, "batch", later(90)).remaining).toBe(1);
-    expect(advancePractice(first, 3, "batch", later(90))).toMatchObject({ remaining: 0, second_pass: true });
+    expect(first.first_pass_misses).toBeUndefined();
+    const missedAgain = advancePractice(first, 1, "batch", later(135));
+    expect(missedAgain.remaining).toBe(1);
+    expect(advancePractice(missedAgain, 3, "batch", later(180))).toMatchObject({ remaining: 0, second_pass: true });
   });
   it("unfinished cards survive midnight, completed cards return by their due date", () => {
     const k = card("A");
@@ -84,7 +88,7 @@ describe("subject passes and FSRS", () => {
     expect(await rate(a, 3, "too-soon", later(50))).toBe(false);
     expect(await rate(c, 3, "c-pass", later(51))).toBe(true);
     expect(pickNext(await planAt(51))?.key).toBe(a.key);
-    expect(await rate(a, 1, "a-reappear", later(52))).toBe(true);
+    expect(await rate(a, 3, "a-reappear", later(52))).toBe(true);
     expect((await planAt(52)).progress).toMatchObject({ firstDone: 3, secondDue: 1, secondDone: 0, passes: 0 });
     expect((await planAt(52, "environment")).progress).toMatchObject({ passes: 1, firstDone: 1 });
     expect(await rate(d, 3, "d-pass", later(55))).toBe(true);
@@ -95,6 +99,46 @@ describe("subject passes and FSRS", () => {
     expect(pickNext(passTwo)?.key).toBe(a.key);
     expect(await rate(a, 3, "a-pass-two", later(103))).toBe(true);
     expect((await planAt(103)).progress).toMatchObject({ secondDone: 1, passes: 2 });
+  });
+  it("repeats misses in pass one across a backup restore without resetting other progress", async () => {
+    const [a, b, c, d, e, f, g] = [..."ABCDEFG"].map(id => card(id));
+    await commitContent("demo", [a, b, c, d, e, f, g]);
+    await rate(a, 1, "miss", now);
+    await rate(b, 3, "b", later(4));
+    await rate(c, 3, "c", later(8));
+    expect(pickNext(await planAt(8))?.key).toBe(a.key);
+    expect(await rate(a, 1, "miss-again", later(12))).toBe(true);
+    const backup = JSON.parse(JSON.stringify(await exportBackup()));
+    const db = await database();
+    await db.clear("settings");
+    await db.clear("reviews");
+    await restoreBackup(backup);
+    const resumed = await planAt(13);
+    expect(resumed.progress).toMatchObject({ firstDone: 2, secondDue: 0, total: 7 });
+    expect(resumed.eligible.has(a.key)).toBe(false);
+    expect((await db.get("reviews", a.key))?.practice?.first_pass_misses).toBe(2);
+    await rate(d, 3, "d", later(16));
+    expect((await planAt(16)).eligible.has(a.key)).toBe(false);
+    await rate(e, 3, "e", later(20));
+    expect(pickNext(await planAt(20))?.key).toBe(a.key);
+    await rate(a, 3, "a-confirmed", later(24));
+    expect((await planAt(24)).progress).toMatchObject({ firstDone: 5, secondDue: 1 });
+    expect((await planAt(90)).eligible.has(a.key)).toBe(false);
+    await rate(f, 3, "f", later(94));
+    await rate(g, 3, "g", later(98));
+    expect(pickNext(await planAt(98))?.key).toBe(a.key);
+    expect(await rate(a, 3, "a-second", later(102))).toBe(true);
+    expect((await planAt(102)).progress.passes).toBe(2);
+  });
+  it("keeps unseen cards moving when three cards are repeatedly missed", async () => {
+    const [a, b, c, d] = [..."ABCD"].map(id => card(id));
+    await commitContent("demo", [a, b, c, d]);
+    await rate(a, 1, "a", now);
+    await rate(b, 1, "b", later(4));
+    await rate(c, 1, "c", later(8));
+    expect(pickNext(await planAt(8))?.key).toBe(d.key);
+    await rate(d, 3, "d", later(12));
+    expect((await planAt(12)).preferred.map(k => k.key)).toContain(a.key);
   });
   it("does not start a legacy second-pass card ahead of unseen cards", () => {
     const a = card("A"), b = card("B");

@@ -10,12 +10,11 @@ export interface Branch {
   leaf?: Knowledge;
 }
 
-// A first miss needs a retry. Remaining=1 already crossed the first pass.
-// Use the current revision only. A new round's first miss may follow an earlier pass.
+// Count previous passes of this revision, excluding all misses in the current first pass.
 export function passedOnce(card: Knowledge, r?: Review) {
   if (!r || card.key !== r.key || card.learning_revision !== r.revision) return false;
   if (!r.practice) return r.card.reps > 0 && r.card.reps > r.card.lapses && r.card.state !== 1;
-  return r.practice.remaining !== 2 || r.card.reps > 1;
+  return r.practice.remaining !== 2 || r.card.reps > (r.practice.first_pass_misses ?? 1);
 }
 
 export function makeTree(items: Knowledge[], reviews: Review[], namespace: string, subject: Subject, title: string) {

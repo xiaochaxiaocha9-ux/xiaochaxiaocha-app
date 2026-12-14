@@ -80,6 +80,20 @@ describe("private progress sync",()=>{
     expect(await (await database()).get("settings",studyRoundKey(round))).toEqual(round);
     expect(cloud.writes()).toBe(1);
   });
+  it("carries repeated first-pass misses across devices",async()=>{
+    mockCloud();
+    const e = event("miss");
+    const db = await database();
+    await db.put("reviews", {...rev(e), practice: {
+      day: "2026-12-06", remaining: 2, ready_at: e.at, round: "round", first_pass_misses: 3,
+    }});
+    await sync();
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    await sync();
+    expect((await (await database()).get("reviews", e.key))?.practice).toMatchObject({
+      remaining: 2, first_pass_misses: 3,
+    });
+  });
   it("recovers from a simultaneous update without losing either device’s history",async()=>{
     const a=event("phone-a");
     const b=event("pc-b");
