@@ -262,6 +262,14 @@ main { min-width: 0; }
 .sync-panel-copy strong { font-size: 1rem; font-weight: 500; letter-spacing: 0.05em; }
 .sync-panel-copy p { margin: 4px 0 6px; color: var(--ink-soft); font-size: 0.82rem; line-height: 1.9; }
 .sync-panel-copy small { color: var(--ink-soft); }
+.progress-shortcut { flex: 1 0 100%; display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 0; }
+.sync-panel .progress-shortcut { border-top: 1px dashed var(--dash); padding-bottom: 0; }
+.progress-shortcut .secondary { flex: none; padding: 0 14px; font-size: .88rem; }
+.progress-shortcut .help { margin: 4px 0 0; line-height: 1.55; }
+.progress-shortcut small { color: var(--ink-soft); font-size: .76rem; }
+.progress-link, #progress-settings a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
+#progress-settings { scroll-margin-top: calc(var(--topbar-h) + 12px); overflow-wrap: anywhere; }
+#progress-settings summary { color: var(--accent-ink); cursor: pointer; margin-bottom: 12px; }
 .sync-result { flex-basis: 100%; margin: 0; font-size: 0.82rem; line-height: 1.8; overflow-wrap: anywhere; }
 .sync-error { color: var(--danger); }
 

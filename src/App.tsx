@@ -56,7 +56,7 @@ import {
 } from "./github";
 import { downloadAudioLibrary } from "./audio-download";
 import { exportBackup, restoreBackup } from "./backup";
-import { ReviewProgressPanel, useReviewProgress } from "./ReviewProgress";
+import { ProgressShortcut, ReviewProgressPanel, useReviewProgress } from "./ReviewProgress";
 import { PROGRESS_DIRTY } from "./progressSync";
 import { usePlayer } from "./player";
 import { PlaybackControls } from "./PlaybackControls";
@@ -183,6 +183,12 @@ export default function App() {
     setPage(p);
     window.scrollTo(0, 0);
   };
+  const progressShortcut = namespace !== "demo" && (
+    <ProgressShortcut progress={progress} configure={() => {
+      go("settings");
+      requestAnimationFrame(() => document.getElementById("progress-settings")?.scrollIntoView());
+    }} />
+  );
   const open = (k: Knowledge, mode = false) => {
     setFromMap(undefined);
     attemptId.current = crypto.randomUUID();
@@ -758,6 +764,7 @@ export default function App() {
                       {audioInfo}
                     </p>
                   )}
+                  {progressShortcut}
                 </section>
                 <div className="study-hero">
                   <section className="review-hero">
@@ -1036,6 +1043,7 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+                {progressShortcut}
                 {reviewPlans.filter(({ plan }) => plan.progress.total > 0).map(({ subject, plan: { progress } }) => (
                   <p className="help" key={subject.id}>
                     <strong>{subject.name} · 已过 {progress.passes} 遍</strong>

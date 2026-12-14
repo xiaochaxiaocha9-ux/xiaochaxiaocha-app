@@ -1,5 +1,6 @@
 import { database } from "./db";
 import {
+  reviewDue,
   validateManifest,
   type Knowledge,
   type Review,
@@ -190,15 +191,18 @@ export async function restoreBackup(input: unknown, progressOnly = false) {
     const winner = incomingWins ? round : previous!;
     const loser = incomingWins ? previous : round;
     if (progressOnly && loser && winner.id !== loser.id) {
-      // Independently started rounds are not additive, but pending retries on
-      // the other device must survive. Only migrate the actual competing round,
-      // not stale practice from older, unrelated rounds.
+      // The round ID is its first rating event. Keep confirmed cards on the
+      // shared roster if they weren't due again when this round started.
+      const first = await tx.objectStore("events").get(winner.id);
+      const start = Date.parse(first?.at ?? winner.updated_at);
       const reviews = tx.objectStore("reviews");
       const prefix = `${winner.namespace}::${winner.subject}::`;
       const knownKeys = new Set(winner.keys);
       const extraKeys: string[] = [];
       for (const review of await reviews.getAll(IDBKeyRange.bound(prefix, prefix + "\uffff"))) {
-        if (review.practice?.round !== loser.id || !review.practice.remaining) continue;
+        if (review.practice?.round !== loser.id) continue;
+        if (!review.practice.remaining &&
+          (!knownKeys.has(review.key) || reviewDue(review).getTime() <= start)) continue;
         if (!knownKeys.has(review.key)) {
           knownKeys.add(review.key);
           extraKeys.push(review.key);

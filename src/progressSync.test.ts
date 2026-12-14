@@ -6,8 +6,9 @@ import { webcrypto } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { database } from "./db";
 import { syncReviewProgress } from "./progressSync";
-import { studyRoundKey, type StudyRound } from "./study";
-import { subjects, type ReviewEvent } from "./domain";
+import { studyPlan, studyRoundKey, type StudyRound } from "./study";
+import { subjects, type Knowledge, type ReviewEvent } from "./domain";
+import { rate } from "./review";
 
 const ns="alice/cards/manifest.json";
 const subject=subjects[0].id;
@@ -32,8 +33,9 @@ afterEach(()=>vi.unstubAllGlobals());
 function mockCloud(remote?:Payload, config:object=repo, conflict?:Payload) {
   let version=1, writes=0, path="";
   const fetcher=vi.fn(async (input:string, options:RequestInit)=>{
-    expect(input).toMatch(/^https:\/\/api\.github\.com\/repos\/alice\/suishenting-progress(?:\/contents\/|$)/);
+    expect(input).toMatch(/^https:\/\/api\.github\.com\/repos\/alice\/suishenting-progress(?:\/contents[/?]|$)/);
     expect(options.redirect).toBe("error");
+    if (input.includes("/contents?ref=")) return json([{name:"README.md"}]);
     if (!input.includes("/contents/")) return json(config);
     path=new URL(input).pathname.split("/").at(-1)!;
     if (options.method==="PUT") {
@@ -60,6 +62,52 @@ async function seed(e:ReviewEvent) {
 }
 const ids=async()=> (await (await database()).getAll("events")).map(e=>e.id).sort();
 describe("private progress sync",()=>{
+  it("distinguishes a readable but empty cloud from a successful transfer",async()=>{
+    const cloud=mockCloud();
+    expect(await sync()).toEqual({cards:0,events:0,empty:true});
+    expect(cloud.writes()).toBe(0);
+    expect(cloud.fetcher.mock.calls.at(-1)?.[0]).toContain("/contents?ref=main");
+    await seed(event("phone"));
+    expect(await sync()).toEqual({cards:1,events:1,empty:false});
+    vi.stubGlobal("indexedDB",new IDBFactory());
+    expect(await sync()).toEqual({cards:1,events:1,empty:false});
+    expect(cloud.writes()).toBe(1);
+  });
+  it.each([401,403,404])("reports access failure %i without sending local records",async status=>{
+    await seed(event("offline"));
+    const request=vi.fn(async()=>json({},status));
+    vi.stubGlobal("fetch",request);
+    await expect(sync()).rejects.toThrow(/令牌|无权访问/);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(await ids()).toEqual(["offline"]);
+  });
+  it.each([false,true])("preserves concurrent confirmed cards but not expired passes (expired=%s)",async expired=>{
+    const cloud=mockCloud();
+    const cards=["A","B","C"].map(id=>({key:key(id),namespace:ns,subject,
+      status:"active",learning_revision:1} as Knowledge));
+    async function device(index: number, now: Date) {
+      const factory = new IDBFactory();
+      vi.stubGlobal("indexedDB",factory);
+      const db = await database();
+      for (const k of cards) await db.put("knowledge", k);
+      await rate(cards[index],3,index ? "pc" : "phone",now);
+      return factory;
+    }
+    const phone=await device(0,new Date("2026-12-06T11:00:00Z"));
+    await sync();
+    const now=new Date(expired ? "2026-12-13T12:00:00Z" : "2026-12-06T12:00:00Z");
+    const pc=await device(1,now);
+    for (const factory of [pc,phone,pc]) {
+      vi.stubGlobal("indexedDB",factory);
+      await sync();
+      const db=await database();
+      const round=await db.get("settings",studyRoundKey(cards[0])) as StudyRound;
+      const plan=studyPlan(cards,await db.getAll("reviews"),ns,subject,round,now);
+      expect(plan.progress.firstDone).toBe(expired ? 1 : 2);
+      expect(await ids()).toEqual(["pc","phone"]);
+    }
+    expect(cloud.writes()).toBe(2);
+  });
   it("uploads old offline reviews, imports them on a second device, and does not upload materials or write again",async()=>{
     const cloud=mockCloud();
     await seed(event("phone"));

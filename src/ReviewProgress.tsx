@@ -34,12 +34,12 @@ export function useReviewProgress(ns: string, refresh: () => Promise<void>) {
       setLast(undefined); setBusy(false); setPending(false); setStatus("请重新输入本次会话的进度令牌");
       return;
     }
-    let live = true, working = false, dirty = true, retryAt = 0, failures = 0;
+    let live = true, working = false, dirty = false, retryAt = 0, failures = 0, limitedUntil = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let batchStart = 0;
     const controller = new AbortController();
     const atKey = lastKey(target.owner,ns);
-    setLast(undefined);
+    setLast(undefined); setPending(false);
     void setting<string | undefined>(atKey,undefined).then(value=>{
       if(live) setLast(old=>old??value);
     }).catch(()=>{});
@@ -50,30 +50,34 @@ export function useReviewProgress(ns: string, refresh: () => Promise<void>) {
         void tick();
       }, Math.max(delay, retryAt-Date.now(), 0));
     };
-    async function tick() {
-      if(!live || working || !eligible()) {
+    async function tick(leaving = false) {
+      if(!live || working || !navigator.onLine || (!leaving && !eligible())) {
         if (live && !navigator.onLine) setStatus("离线，复习先保存在本机");
         return;
       }
       if (Date.now()<retryAt) { schedule(0); return; }
       clearTimeout(timer);
+      const hadChanges = dirty;
       working=true; dirty=false; batchStart=0; setBusy(true); setStatus("正在同步进度…");
       try {
         let merged = false;
-        try { await syncReviewProgress(ns, target!.owner, target!.token, controller.signal, ()=>{merged=true;}); }
+        let result;
+        try { result = await syncReviewProgress(ns, target!.owner, target!.token, controller.signal, ()=>{merged=true;}); }
         finally { if(live && merged) await refreshRef.current(); }
         if (!live) return;
-        const at = new Date().toISOString();
+        const at = result.empty ? undefined : new Date().toISOString();
         setLast(at);
         void putSetting(atKey,at).catch(()=>{});
-        failures=0; retryAt=0;
+        failures=0; retryAt=0; limitedUntil=0;
         setPending(dirty);
-        setStatus(dirty ? "新复习已存本机，等待下次同步" : "进度已同步");
+        setStatus(dirty ? "新复习已存本机，等待下次同步"
+          : result.empty ? "云端暂无此空间的进度，请先在有记录的设备上同步"
+          : `进度已同步 · ${result.cards} 张卡 · ${result.events} 次自评`);
       } catch (error) {
         if(!live) return;
-        dirty=true;
-        setPending(true);
-        retryAt=Math.max(progressRetryAt(error),Date.now()+Math.min(120_000,5_000 * 2 ** Math.min(++failures,5)));
+        dirty ||= hadChanges;
+        limitedUntil=progressRetryAt(error);
+        retryAt=Math.max(limitedUntil,Date.now()+Math.min(120_000,5_000 * 2 ** Math.min(++failures,5)));
         setStatus((error instanceof Error && error.message && error.name!=="AbortError"
           && !["TypeError","SyntaxError","InvalidCharacterError"].includes(error.name)
           ? error.message : "连接失败或同步超时") + "；已有进度仍在本机");
@@ -81,7 +85,7 @@ export function useReviewProgress(ns: string, refresh: () => Promise<void>) {
         working=false;
         if(live) {
           setBusy(false);
-          schedule(dirty ? 0 : 60_000);
+          schedule(dirty || failures ? 0 : 60_000);
         }
       }
     }
@@ -93,15 +97,28 @@ export function useReviewProgress(ns: string, refresh: () => Promise<void>) {
       if(working) return;
       setStatus("复习已存本机，等待同步");
       if(!batchStart) batchStart=Date.now();
-      schedule(Math.min(12_000,25_000-(Date.now()-batchStart)));
+      schedule(Math.min(2_000,8_000-(Date.now()-batchStart)));
     }
-    const foreground = ()=>{ if(eligible()) schedule(0); else clearTimeout(timer); };
+    const foreground = ()=>{
+      if (eligible()) schedule(0);
+      else {
+        clearTimeout(timer);
+        // Best effort only. iOS may suspend the page before the requests finish.
+        if (dirty && navigator.onLine) void tick(true);
+      }
+    };
     const offline = ()=>{ clearTimeout(timer); if(live) setStatus("离线，复习先保存在本机"); };
     const online = ()=>{ if(!failures) retryAt=0; foreground(); };
-    run.current=()=>{schedule(0); if(!eligible()&&!navigator.onLine) offline();};
+    run.current=()=>{
+      if (!navigator.onLine) { offline(); return; }
+      retryAt=limitedUntil;
+      schedule(0);
+    };
     window.addEventListener(PROGRESS_DIRTY,changed);
     window.addEventListener("online",online);
     window.addEventListener("offline",offline);
+    window.addEventListener("focus",foreground);
+    window.addEventListener("pageshow",foreground);
     document.addEventListener("visibilitychange",foreground);
     if(!navigator.onLine) offline();
     schedule(0);
@@ -113,6 +130,8 @@ export function useReviewProgress(ns: string, refresh: () => Promise<void>) {
       window.removeEventListener(PROGRESS_DIRTY,changed);
       window.removeEventListener("online",online);
       window.removeEventListener("offline",offline);
+      window.removeEventListener("focus",foreground);
+      window.removeEventListener("pageshow",foreground);
       document.removeEventListener("visibilitychange",foreground);
     };
   },[target,ns,settingsReady]);
@@ -125,6 +144,24 @@ export function useReviewProgress(ns: string, refresh: () => Promise<void>) {
     setTarget(undefined);
   }
   return { target, settingsReady, status, busy, pending, last, enable, disable, syncNow:()=>run.current() };
+}
+
+export function ProgressShortcut({progress, configure}: {
+  progress: ReturnType<typeof useReviewProgress>; configure: () => void;
+}) {
+  const connected = !!progress.target?.token;
+  return <div className="progress-shortcut">
+    <div>
+      <button className="progress-link" onClick={configure}>复习进度设置</button>
+      <p className="help" role="status">{!progress.settingsReady ? "正在读取设置…"
+        : !progress.target ? "仅保存在本机 · 手机和电脑需分别开启" : progress.status}</p>
+      {connected && progress.last && <small>上次成功 {new Date(progress.last).toLocaleString("zh-CN")}</small>}
+    </div>
+    <button className="secondary" disabled={!progress.settingsReady || progress.busy}
+      onClick={connected ? progress.syncNow : configure}>
+      {connected ? progress.busy ? "同步中…" : "同步进度" : "设置同步"}
+    </button>
+  </div>;
 }
 
 export function ReviewProgressPanel({progress, namespace, ownerDefault}: {
@@ -142,21 +179,28 @@ export function ReviewProgressPanel({progress, namespace, ownerDefault}: {
     finally {setSaving(false);}
   }
   const effectiveOwner = owner || progress.target?.owner || ownerDefault;
-  return <section className="panel settings-panel" aria-label="复习进度同步">
+  return <section className="panel settings-panel" id="progress-settings" aria-label="复习进度同步">
     <h2>复习进度同步</h2>
     <p>两台设备连到同一个独立 GitHub 私有仓库后，才会共享「记得／不记得」、复习排程和同科遍数。不会上传正文、音频、收听时长或总控模型。</p>
     <p className="help" role="status" aria-live="polite">{progress.status}
       {progress.last && " · 上次成功 " + new Date(progress.last).toLocaleString("zh-CN")}
       {progress.pending && " · 有待同步记录"}</p>
     {namespace === "demo" ? <p className="help">请先同步并切换到两台设备共有的私人资料空间。</p> : <>
+      <p className="help">当前资料空间 · {namespace}<br />先在有记录的设备上启用，再在另一台设备上启用。两端选择同一资料空间，核对同步后的卡片数和自评次数。</p>
+      <details>
+        <summary>首次连接 · 如何准备进度仓库和令牌</summary>
+        <p>先在两台设备上分别导出 JSON 备份。已有专用仓库可跳过创建步骤。</p>
+        <p>在 GitHub <a href="https://github.com/new?name=suishenting-progress" target="_blank" rel="noreferrer">创建 {PROGRESS_REPO}</a>，选择 Private 并添加 README。进度会保留在私有仓库的提交历史中。</p>
+        <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">生成专用令牌</a>，选择 Only select repositories，仅选 {PROGRESS_REPO}，将 Contents 设为 Read and write。资料仓库继续使用只读令牌。</p>
+      </details>
       {progress.target?.token && <p className="help">当前连接：{progress.target.owner}/{PROGRESS_REPO}</p>}
       <label>GitHub 用户名<input autoCapitalize="none" autoCorrect="off" value={owner}
         placeholder={progress.target?.owner || ownerDefault} onChange={e=>setOwner(e.target.value)} /></label>
       <label>进度仓库专用令牌<input type="password" autoComplete="off" value={token}
         onChange={e=>setToken(e.target.value)} placeholder="仅限进度仓库的 Contents 读写权限" /></label>
-      <label><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)} />
+      <label className="check-label"><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)} />
         在本设备记住令牌（仅适用于你自己的设备）</label>
-      <p className="help">仓库必须命名为 {PROGRESS_REPO}、保持私有并有初始提交。不要使用资料仓库的写权限，也不要把令牌发给别人。</p>
+      <p className="help">仅连接私有仓库 {PROGRESS_REPO}。记住后令牌保存在本机浏览器中，不勾选则每次重新打开都需填写。换设备前请等到显示「进度已同步」。</p>
       <div className="button-row">
         <button className="primary" disabled={!progress.settingsReady || saving ||
           !/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(effectiveOwner.trim()) || !token.trim()}

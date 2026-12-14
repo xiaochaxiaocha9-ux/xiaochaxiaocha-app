@@ -146,7 +146,9 @@ async function api(url: string, token: string, signal: AbortSignal, body?: objec
       const reset = r.headers.get("x-ratelimit-remaining") === "0" ? headerReset : 0;
       const retryAt = limited ? Math.max(Date.now()+Math.max(seconds,60)*1000,reset) : 0;
       const message = limited ? "GitHub 限频，稍后自动重试"
-        : r.status === 401 || r.status === 403 || r.status === 404 ? "进度仓库或令牌不可用；请检查私有仓库及 Contents 读写权限"
+        : r.status === 401 ? "进度令牌无效或已过期，请在设置中重新填写"
+        : r.status === 403 ? "进度访问被拒绝，请检查专用令牌的 Contents 读写权限"
+        : r.status === 404 ? "找不到进度仓库或无权访问，请核对用户名、仓库和令牌授权范围"
         : r.status === 409 || r.status === 422 ? "两台设备同时更新了进度，或进度仓库尚未初始化"
         : "进度同步请求失败，请稍后再试";
       throw new SyncHttpError(r.status,retryAt,message);
@@ -172,6 +174,10 @@ export async function syncReviewProgress(ns: string, owner: string, token: strin
   const branch = repo.default_branch;
   const file = "review-" + await sha256(ns) + ".sst";
   const url = repoUrl + "/contents/" + file;
+  const receipt = (data: Progress) => ({
+    cards: data.reviews.length, events: data.events.length,
+    empty: !data.reviews.length && !data.events.length && !data.study_rounds.length,
+  });
   for (let attempt=0; attempt<3; attempt++) {
     const remoteFile = await api(url + "?ref=" + encodeURIComponent(branch), token, signal, undefined, true);
     let remote: Progress | undefined;
@@ -181,23 +187,31 @@ export async function syncReviewProgress(ns: string, owner: string, token: strin
         throw Error("无法安全读取云端进度文件；本地记录保留");
       remote = parseProgress(await unpack(remoteFile.content), ns);
       signal.throwIfAborted();
+      // Unchanged polls do not need a read/write transaction over every historical event.
+      const before = await localProgress(ns);
+      if (JSON.stringify(before) === JSON.stringify(remote)) return receipt(before);
       await restoreBackup({schema_version: 1, kind: "suishenting-backup", knowledge: [], positions: [],
         reviews: remote.reviews, events: remote.events, study_rounds: remote.study_rounds}, true);
       didMerge();
     }
     const local = await localProgress(ns);
     const json = JSON.stringify(local);
-    if (remote && json === JSON.stringify(remote) ||
-        !remote && !local.reviews.length && !local.events.length && !local.study_rounds.length) return;
+    if (remote && json === JSON.stringify(remote)) return receipt(local);
+    if (!remote && receipt(local).empty) {
+      // A 404 can also mean missing Contents permissions or an uninitialized branch.
+      await api(repoUrl + "/contents?ref=" + encodeURIComponent(branch), token, signal);
+      return receipt(local);
+    }
     const bytes = await pack(json);
     if (bytes.length > MAX_BYTES || [local.reviews, local.events, local.study_rounds].some(x=>x.length>MAX_ROWS))
       throw Error("进度文件达到容量上限；本地记录保留，请导出备份");
     try {
       await api(url, token, signal, {message:"Sync review progress", content:encode(bytes), branch,
         ...(remoteFile && {sha:remoteFile.sha})});
-      return;
+      return receipt(local);
     } catch (error) {
       if (!(error instanceof SyncHttpError) || ![409,422].includes(error.status) || attempt===2) throw error;
     }
   }
+  throw Error("进度冲突，请稍后重试");
 }
