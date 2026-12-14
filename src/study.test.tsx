@@ -4,7 +4,7 @@ import { createEmptyCard } from "ts-fsrs";
 import { MaskedMarkdown } from "./MaskedMarkdown";
 import { RecallActions } from "./RecallActions";
 import { rate, schedule } from "./review";
-import { advancePractice, pickNext, studyPlan } from "./study";
+import { advancePractice, pickNext, studyPlan, studyRoundKey } from "./study";
 import { due, keyOf, reviewDue, type Knowledge, type Review } from "./domain";
 import { commitContent, database, snapshot } from "./db";
 import { exportBackup, restoreBackup } from "./backup";
@@ -139,6 +139,63 @@ describe("subject passes and FSRS", () => {
     expect(pickNext(await planAt(8))?.key).toBe(d.key);
     await rate(d, 3, "d", later(12));
     expect((await planAt(12)).preferred.map(k => k.key)).toContain(a.key);
+  });
+  it("never keeps inserting unseen cards when every answer is Again", async () => {
+    const cards = [..."ABCDEFGHIJKL"].map(id => card(id));
+    await commitContent("demo", cards);
+    const seen: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const plan = await planAt(i * 4);
+      const next = pickNext(plan, undefined, () => 0)!;
+      seen.push(next.title);
+      expect(await rate(next, 1, "miss-" + i, later(i * 4))).toBe(true);
+    }
+    expect(seen.join("")).toBe("ABCDABCDABCD");
+    expect((await planAt(48)).progress.firstDone).toBe(0);
+  });
+  it("drains an existing backlog oldest first even when the random draw favors newer misses", async () => {
+    const cards = [..."ABCDEFGH"].map(id => card(id));
+    await commitContent("demo", cards);
+    // An older client left multiple first-pass cards waiting.
+    for (const [i, item] of cards.slice(0, 6).entries()) {
+      expect(await rate(item, 1, "manual-" + i, later(4 * i))).toBe(true);
+    }
+    const [previous] = (await snapshot()).rounds;
+    delete previous.recentMisses;
+    await (await database()).put("settings", previous, studyRoundKey(previous));
+    for (const [i, item] of cards.slice(0, 4).entries()) {
+      const plan = await planAt(30 + i * 4);
+      expect(pickNext(plan, undefined, () => .999)?.key).toBe(item.key);
+      expect(await rate(item, 3, "good-" + i, later(30 + i * 4))).toBe(true);
+    }
+    expect((await planAt(48)).progress).toMatchObject({ firstDone: 4, secondDue: 4 });
+  });
+  it("honors the three-card limit when multiple recent misses compete with an older backlog", async () => {
+    const cards = [..."ABCDEFGH"].map(id => card(id));
+    await commitContent("demo", cards);
+    for (const [i, item] of cards.entries()) {
+      await rate(item, 1, "manual-" + i, later(4 * i));
+    }
+    const [a, b, c] = cards;
+    await rate(a, 1, "again", later(40));
+    await rate(b, 3, "b-good", later(44));
+    await rate(c, 3, "c-good", later(48));
+    const next = pickNext(await planAt(48), undefined, () => .999)!;
+    expect(next.title).toBe("H");
+    expect(await rate(next, 3, "h-good", later(52))).toBe(true);
+    expect(pickNext(await planAt(52), undefined, () => .999)?.key).toBe(a.key);
+  });
+  it("also returns a second-pass miss before exhausting the rest of that pass", async () => {
+    const cards = [..."ABCDEFGH"].map(id => card(id));
+    await commitContent("demo", cards);
+    for (const [i, item] of cards.entries()) await rate(item, 1, "miss-" + i, later(i * 4));
+    for (const [i, item] of cards.entries()) await rate(item, 3, "first-" + i, later(40 + i * 4));
+    expect((await planAt(70)).phase).toBe(2);
+    const [a, b, c] = cards;
+    await rate(a, 1, "a-second", later(80));
+    await rate(b, 3, "b-second", later(84));
+    await rate(c, 3, "c-second", later(88));
+    expect(pickNext(await planAt(88), undefined, () => .999)?.key).toBe(a.key);
   });
   it("does not start a legacy second-pass card ahead of unseen cards", () => {
     const a = card("A"), b = card("B");

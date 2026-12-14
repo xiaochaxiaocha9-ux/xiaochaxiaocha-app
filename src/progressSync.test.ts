@@ -63,7 +63,7 @@ describe("private progress sync",()=>{
   it("uploads old offline reviews, imports them on a second device, and does not upload materials or write again",async()=>{
     const cloud=mockCloud();
     await seed(event("phone"));
-    const round:StudyRound={id:"round", namespace:ns,subject,keys:[key("phone")],recent:[],updated_at:"2026-12-06T11:00:00Z"};
+    const round:StudyRound={id:"round", namespace:ns,subject,keys:[key("phone")],recent:[key("phone")],recentMisses:[key("phone")],updated_at:"2026-12-06T11:00:00Z"};
     await (await database()).put("settings",round,studyRoundKey(round));
     await (await database()).put("settings","private-secret-not-synced","token");
     await (await database()).put("positions",{key:key("phone"),seconds:53,updated_at:"2026-12-06T11:00:00Z"});

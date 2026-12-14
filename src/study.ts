@@ -10,6 +10,9 @@ export interface StudyRound {
   subject: Subject;
   keys: string[];
   recent: string[];
+  // Misses among the last four answers, newest first, including the card
+  // that just left the three-card spacing window.
+  recentMisses?: string[];
   updated_at: string;
 }
 
@@ -21,6 +24,11 @@ export const studyRoundRange = () => IDBKeyRange.bound(studyRoundPrefix, studyRo
 export const trackRecent = (key: string, recent: string[], keys: string[]) =>
   [key, ...recent.filter(other => other !== key && keys.includes(other))].slice(0, recallGapCards + 1);
 
+export function trackMisses(key: string, rating: 1 | 3, recent: string[], misses: string[], keys: string[]) {
+  const waiting = recent.filter(other => other !== key && misses.includes(other) && keys.includes(other));
+  return rating === 1 ? [key, ...waiting] : waiting;
+}
+
 export function validStudyRound(input: unknown): input is StudyRound {
   const round = input as StudyRound;
   if (!round || typeof round.id !== "string" || !round.id || round.id.length > 128 ||
@@ -30,6 +38,9 @@ export function validStudyRound(input: unknown): input is StudyRound {
     !Array.isArray(round.recent) || round.recent.length > recallGapCards + 1) return false;
   const prefix = `${round.namespace}::${round.subject}::`;
   const keys = new Set(round.keys);
+  if (round.recentMisses !== undefined && (!Array.isArray(round.recentMisses) ||
+    round.recentMisses.length > recallGapCards + 2 || new Set(round.recentMisses).size !== round.recentMisses.length ||
+    !round.recentMisses.every(key => keys.has(key)))) return false;
   return keys.size === round.keys.length && round.keys.every(key => typeof key === "string" && key.startsWith(prefix) && key.length > prefix.length) &&
     new Set(round.recent).size === round.recent.length && round.recent.every(key => keys.has(key));
 }
@@ -75,21 +86,36 @@ export function studyPlan(items: Knowledge[], reviews: Review[], namespace: stri
   const phase = first.length ? 1 : 2;
   const pool = first.length ? first : second;
   const recent = continuing ? round?.recent ?? [] : [];
+  const recentMisses = continuing ? round?.recentMisses ?? [] : [];
   const fresh = pool.filter(({ practice }) => !practice);
   const retries = pool.filter(({ practice }) => practice).map(entry => ({
     ...entry,
     gap: recent.indexOf(entry.card.key),
   }));
-  const timeReady = ({ practice }: (typeof retries)[number]) => Date.parse(practice!.ready_at) <= now.getTime();
+  const readyAt = ({ practice }: (typeof retries)[number]) => Date.parse(practice!.ready_at);
+  const timeReady = (entry: (typeof retries)[number]) => readyAt(entry) <= now.getTime();
   const spaced = retries.filter(entry => entry.practice!.round ? entry.gap < 0 || entry.gap >= recallGapCards : timeReady(entry));
   const fallback = fresh.length || spaced.length ? [] : retries.filter(entry => entry.gap > 0 || timeReady(entry));
   const longestGap = Math.max(...fallback.map(entry => entry.gap));
   const availableFallback = fallback.filter(entry => entry.gap === longestGap);
-  // Break a cycle of three missed cards by inserting an unseen card.
+  // A new miss must not wait behind the whole backlog (or the second pass).
+  // Allow one extra intervening card, then always serve the oldest recent miss.
+  const recentRetries = spaced.filter(entry => recentMisses.includes(entry.card.key));
+  const atLimit = recentRetries.find(entry => entry.gap < 0);
   const insertFresh = fresh.length && recent.length > recallGapCards &&
-    recent.every(key => retries.some(entry => entry.card.key === key));
-  const preferred = spaced.length && !insertFresh ? spaced : fresh.length ? fresh : availableFallback;
-  const nextAt = preferred.length || !retries.length ? undefined : Math.min(...retries.map(({ practice }) => Date.parse(practice!.ready_at)));
+    recent.every(key => recentMisses.includes(key));
+  let preferred = spaced.length ? spaced : fresh.length ? fresh : availableFallback;
+  if (atLimit) {
+    preferred = [atLimit];
+  } else if (insertFresh) {
+    preferred = fresh;
+  } else if (recentRetries.length) {
+    preferred = recentRetries;
+  } else if (phase === 1 && spaced.length) {
+    const oldest = Math.min(...spaced.map(readyAt));
+    preferred = spaced.filter(entry => readyAt(entry) === oldest);
+  }
+  const nextAt = preferred.length || !retries.length ? undefined : Math.min(...retries.map(readyAt));
   const progressEntries = continuing || !roster.length ? states : roster;
   const firstDone = progressEntries.filter(({ practice }) => practice?.remaining === 0 || practice?.remaining === 1).length;
   const secondDue = progressEntries.filter(({ practice }) => practice?.remaining === 1 || practice?.second_pass).length;
@@ -97,7 +123,7 @@ export function studyPlan(items: Knowledge[], reviews: Review[], namespace: stri
   const total = progressEntries.length;
   const passes = total > 0 && firstDone === total ? (secondDue > 0 && secondDone === secondDue ? 2 : 1) : 0;
   return {
-    continuing, phase, states, nextAt,
+    continuing, phase, states, nextAt, recentMisses,
     pending: [...first, ...second].map(({ card }) => card),
     eligible: new Set([...fresh, ...spaced, ...availableFallback].map(({ card }) => card.key)),
     preferred: preferred.map(({ card }) => card),

@@ -43,8 +43,8 @@ function transport(p: Progress): Progress {
     events: p.events.map(({id, key, at, rating, revision, card}) => ({
       id, key, at, rating, revision, card: cardFields(card),
     })).sort((a,b) => cmp(a.id,b.id)),
-    study_rounds: p.study_rounds.map(({id, namespace, subject, keys, recent, updated_at}) => ({
-      id, namespace, subject, keys, recent, updated_at,
+    study_rounds: p.study_rounds.map(({id, namespace, subject, keys, recent, recentMisses, updated_at}) => ({
+      id, namespace, subject, keys, recent, recentMisses, updated_at,
     })).sort((a,b) => cmp(a.subject,b.subject)),
   };
 }

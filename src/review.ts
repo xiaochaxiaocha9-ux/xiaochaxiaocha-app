@@ -1,7 +1,7 @@
 import { createEmptyCard, fsrs, Rating, type Card } from "ts-fsrs";
 import { database } from "./db";
 import { MAX_REVIEW_DAYS, type Knowledge, type Review } from "./domain";
-import { advancePractice, studyPlan, studyRoundKey, trackRecent, type StudyRound } from "./study";
+import { advancePractice, studyPlan, studyRoundKey, trackMisses, trackRecent, type StudyRound } from "./study";
 const scheduler = fsrs({ request_retention: 0.95, maximum_interval: MAX_REVIEW_DAYS, enable_fuzz: false });
 export const reviveCard = (c: Card): Card => ({
   ...c,
@@ -87,6 +87,7 @@ export async function rate(
     id: roundId, namespace: k.namespace, subject: k.subject,
     keys,
     recent: trackRecent(k.key, batch?.recent ?? [], keys),
+    recentMisses: trackMisses(k.key, rating, batch?.recent ?? [], plan.recentMisses, keys),
     updated_at: now.toISOString(),
   } satisfies StudyRound, storageKey);
   await tx
