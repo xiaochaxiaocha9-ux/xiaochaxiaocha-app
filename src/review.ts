@@ -66,7 +66,7 @@ export async function rate(
   }
   if (!current) items.push(k);
   const plan = studyPlan(items, reviews, k.namespace, k.subject, round, now);
-  if (!plan.eligible.has(k.key)) {
+  if (!plan.rateable.has(k.key)) {
     await tx.done;
     return false;
   }

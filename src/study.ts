@@ -98,6 +98,11 @@ export function studyPlan(items: Knowledge[], reviews: Review[], namespace: stri
   const fallback = fresh.length || spaced.length ? [] : retries.filter(entry => entry.gap > 0 || timeReady(entry));
   const longestGap = Math.max(...fallback.map(entry => entry.gap));
   const availableFallback = fallback.filter(entry => entry.gap === longestGap);
+  const eligible = new Set([...fresh, ...spaced, ...availableFallback].map(({ card }) => card.key));
+  // A manually opened retry can use its own timer. Only the active pass is
+  // in retries, so this cannot move a second-pass card ahead of the first.
+  const rateable = new Set(eligible);
+  for (const entry of retries) if (timeReady(entry)) rateable.add(entry.card.key);
   // A new miss must not wait behind the whole backlog (or the second pass).
   // Allow one extra intervening card, then always serve the oldest recent miss.
   const recentRetries = spaced.filter(entry => recentMisses.includes(entry.card.key));
@@ -125,7 +130,7 @@ export function studyPlan(items: Knowledge[], reviews: Review[], namespace: stri
   return {
     continuing, phase, states, nextAt, recentMisses,
     pending: [...first, ...second].map(({ card }) => card),
-    eligible: new Set([...fresh, ...spaced, ...availableFallback].map(({ card }) => card.key)),
+    eligible, rateable,
     preferred: preferred.map(({ card }) => card),
     progress: { total, firstDone, secondDue, secondDone, passes },
   };

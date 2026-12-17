@@ -85,7 +85,8 @@ describe("subject passes and FSRS", () => {
     expect(await rate(a, 1, "a-fail", now)).toBe(true);
     expect(await rate(env, 3, "env-pass", later(4))).toBe(true);
     expect(await rate(b, 3, "b-pass", later(8))).toBe(true);
-    expect(await rate(a, 3, "too-soon", later(50))).toBe(false);
+    expect(await rate(a, 3, "too-soon", later(44))).toBe(false);
+    expect((await planAt(50)).eligible.has(a.key)).toBe(false);
     expect(await rate(c, 3, "c-pass", later(51))).toBe(true);
     expect(pickNext(await planAt(51))?.key).toBe(a.key);
     expect(await rate(a, 3, "a-reappear", later(52))).toBe(true);
@@ -99,6 +100,34 @@ describe("subject passes and FSRS", () => {
     expect(pickNext(passTwo)?.key).toBe(a.key);
     expect(await rate(a, 3, "a-pass-two", later(103))).toBe(true);
     expect((await planAt(103)).progress).toMatchObject({ secondDone: 1, passes: 2 });
+  });
+  it("unlocks a manually opened first-pass miss at its own deadline without changing automatic spacing", async () => {
+    const [a,b,c,d] = [..."ABCD"].map(id => card(id, "english"));
+    await commitContent("demo", [a,b,c,d]);
+    await rate(a, 1, "a-miss", now);
+    await rate(b, 1, "b-miss", later(10));
+    expect(await rate(a, 3, "too-early", later(44))).toBe(false);
+    const plan = await planAt(45, "english");
+    expect(plan.progress.firstDone).toBe(0);
+    expect(plan.eligible.has(a.key)).toBe(false);
+    expect(plan.preferred).toEqual([c,d]);
+    expect(await rate(a, 3, "a-first", later(45))).toBe(true);
+    expect(await rate(b, 1, "b-early", later(46))).toBe(false);
+    expect(await rate(b, 1, "b-again", later(55))).toBe(true);
+    expect(await rate(b, 3, "b-early-again", later(99))).toBe(false);
+    expect(await rate(b, 3, "b-first", later(100))).toBe(true);
+    expect(await rate(a, 3, "no-early-second", later(150))).toBe(false);
+    expect((await planAt(150, "english")).progress).toMatchObject({firstDone:2,secondDue:2,secondDone:0});
+  });
+  it("accepts a manual retry after leaving the subject idle, with no intervening cards", async () => {
+    const [a,b,c] = [..."ABC"].map(id => card(id, "english"));
+    await commitContent("demo", [a,b,c]);
+    await rate(a, 1, "miss", now);
+    const resumed = await planAt(780, "english");
+    expect(resumed.preferred).toEqual([b,c]);
+    expect(await rate(a, 3, "manual", later(780))).toBe(true);
+    expect((await planAt(781, "english")).progress.firstDone).toBe(1);
+    expect((await snapshot()).reviews[0].practice?.remaining).toBe(1);
   });
   it("repeats misses in pass one across a backup restore without resetting other progress", async () => {
     const [a, b, c, d, e, f, g] = [..."ABCDEFG"].map(id => card(id));

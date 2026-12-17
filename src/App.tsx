@@ -327,11 +327,11 @@ export default function App() {
   const currentPlan = current?.namespace === namespace ? studyPlans.get(current.subject) : undefined;
   const currentRoundEntry = currentPlan?.states.find(({ card }) => card.key === current?.key);
   const recordedPractice = currentRoundEntry ? currentRoundEntry.practice : practice;
-  const recallReady = Boolean(current && currentPlan?.eligible.has(current.key));
+  const recallReady = Boolean(current && currentPlan?.rateable.has(current.key));
   const recallHint = !currentPlan || !current ? "" : recallReady ? "先回想，再揭示"
-    : practice?.remaining === 1 && currentPlan.phase === 1 ? "已过 1 遍 · 等本科第一遍完成"
-    : currentPlan.pending.some(card => card.key === current.key) ? (currentPlan.nextAt
-      ? `${Math.max(1, Math.ceil((currentPlan.nextAt - tick) / 1000))} 秒后可再回想` : "先复习本科其他卡片")
+    : currentRoundEntry?.practice?.remaining === 1 && currentPlan.phase === 1 ? "已过 1 遍 · 等本科第一遍完成"
+    : currentRoundEntry?.practice?.remaining
+      ? `${Math.max(1, Math.ceil((Date.parse(currentRoundEntry.practice.ready_at) - tick) / 1000))} 秒后可重试，也可先复习同科其他卡`
     : "这张卡暂未安排复习";
   contentRef.current = current?.content_hash;
   useLayoutEffect(() => {
@@ -434,7 +434,7 @@ export default function App() {
       const previousEvent = !did ? await (await database()).get("events", operation) : undefined;
       await refresh();
       if (previousEvent?.key === current.key && previousEvent.rating === value) return true;
-      if (!did) report("这张卡暂未轮到，请先复习本科其他待过卡片");
+      if (!did) report("这次自评未重复计入，请查看当前卡片的复习状态");
       return did;
     } catch {
       report("记录保存失败，请检查本机存储后重试");
